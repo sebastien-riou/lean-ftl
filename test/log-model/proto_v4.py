@@ -1,4 +1,4 @@
-"""EWLF v4 (format v0.4.0): reserved re-commit pairs, erase certificates, bury before erase.
+"""Small areas, v4 (format v0.4.0): reserved re-commit pairs, erase certificates, bury before erase.
 
 Log unit of generation g is unit g mod 2. Pair = marker k (zeros), entry e = (gen, record,
 version, cid), confirm c (zeros), programmed in that order, each after the previous returned.
@@ -50,7 +50,7 @@ positions of O, are exhausted: one word, pair or position per precise cut.
 """
 import os
 
-from ewlf_model import E, V, SOLID, ProgErr, ProtoError
+from log_model import E, V, SOLID, ProgErr, ProtoError
 
 # negative controls for the model-check table: V4_KNOCKOUT=step1 (no reserved pair before
 # erasing O), bury (no bury at boot), cert (no certificate), empty (no erase of an empty O)

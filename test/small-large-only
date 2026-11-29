@@ -1,21 +1,21 @@
 #!/bin/bash
 
 # Builds the test firmware for a Linux toolchain file and runs the tests that
-# involve EWLF or large areas, in parallel (test/run-suite), on the three flash models of the
+# involve small or large areas, in parallel (test/run-suite), on the three flash models of the
 # simulator: with zero overwrite and weak words (the default), without zero
 # overwrite (--no-pinning), and with the older cut model in place of weak
 # words (--no-weak-words). Then test 37, a guard of the regular areas' format,
-# and the ASan tests of EWLF and large areas. Only the exit status of each run
+# and the ASan tests of small and large areas. Only the exit status of each run
 # counts.
 #
-# Usage: test/ewlf-only <toolchain file> [preset]
-#   test/ewlf-only on/linux debug       4 KB erase units, 2-byte write units
-#   test/ewlf-only on/linux-u5 debug    8 KB erase units, 16-byte write units (STM32U5)
+# Usage: test/small-large-only <toolchain file> [preset]
+#   test/small-large-only on/linux debug       4 KB erase units, 2-byte write units
+#   test/small-large-only on/linux-u5 debug    8 KB erase units, 16-byte write units (STM32U5)
 
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TOOLCHAIN=${1:?usage: test/ewlf-only <toolchain file> [preset]}
+TOOLCHAIN=${1:?usage: test/small-large-only <toolchain file> [preset]}
 PRESET=${2:-debug}
 cd "$ROOT"
 ./buildit "$TOOLCHAIN" "$PRESET" > /dev/null
@@ -28,7 +28,7 @@ FAILED=0
 "$ROOT/test/asan/build-and-run" 7 8 9 10 11 12 13 14 15 16 || FAILED=1
 
 if [ $FAILED -ne 0 ]; then
-  echo "EWLF and large-area tests FAILED"
+  echo "small and large-area tests FAILED"
   exit 1
 fi
-echo "EWLF and large-area tests PASSED"
+echo "small and large-area tests PASSED"

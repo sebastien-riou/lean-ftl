@@ -13,7 +13,7 @@
   ignored until the next switch erases it again.
 - The scan shows a decision only from the newest started position of the active unit,
   confirmed, and never from a carry; otherwise it appends a re-commit first."""
-from ewlf_model import E, V, SOLID, ProgErr, ProtoError
+from log_model import E, V, SOLID, ProgErr, ProtoError
 
 
 class Ctx:

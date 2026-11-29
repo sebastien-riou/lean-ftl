@@ -39,23 +39,23 @@ lftl_ctx_t nvmb = {
   .next = LFTL_INVALID_POINTER
 };
 
-lftl_ctx_t ewlfa = {
+lftl_ctx_t smalla = {
   .nvm_props = &nvm_props,
-  .area = &nvm.ewlfa_pages,
-  .area_size = sizeof(nvm.ewlfa_pages),
+  .area = &nvm.smalla_pages,
+  .area_size = sizeof(nvm.smalla_pages),
   .data = LFTL_INVALID_POINTER,
-  .data_size = sizeof(nvm.ewlfa_data),
+  .data_size = sizeof(nvm.smalla_data),
   .transaction_tracker = LFTL_INVALID_POINTER,
   .next = LFTL_INVALID_POINTER
 };
 
 
-lftl_ctx_t ewlfb = {
+lftl_ctx_t smallb = {
   .nvm_props = &nvm_props,
-  .area = &nvm.ewlfb_pages,
-  .area_size = sizeof(nvm.ewlfb_pages),
+  .area = &nvm.smallb_pages,
+  .area_size = sizeof(nvm.smallb_pages),
   .data = LFTL_INVALID_POINTER,
-  .data_size = sizeof(nvm.ewlfb_data),
+  .data_size = sizeof(nvm.smallb_data),
   .transaction_tracker = LFTL_INVALID_POINTER,
   .next = LFTL_INVALID_POINTER
 };

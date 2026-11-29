@@ -18,7 +18,7 @@
  *   gcc -g -fsanitize=address,undefined \
  *       -Iliblean-ftl/include \
  *       -DGIT_VERSION=harness -DVERSION_TIMESTAMP=0 -DBUILD_TYPE=debug \
- *       -DLFTL_EWLF_RESERVED_PAIRS=2 \
+ *       -DLFTL_LOG_RESERVED_PAIRS=2 \
  *       test/asan/asan_harness.c liblean-ftl/source/ftl.c -o asan_harness
  * and run one test:
  *   ./asan_harness <1..13>
@@ -84,7 +84,7 @@ static lftl_nvm_props_t props = { .base = flash, .size = sizeof(flash), .write_s
                                   .erase = er, .write = wr, .read = rd, .error_handler = eh,
                                   .next = LFTL_INVALID_POINTER };
 
-/* type: 0 regular, 1 EWLF, 2 large */
+/* type: 0 regular, 1 small, 2 large */
 static void init_area(uint32_t write_size, uint8_t *area, unsigned pages, uintptr_t data_size, int type) {
   props.write_size = write_size;
   area_lo = (uintptr_t)area; area_hi = area_lo + pages * PG;
@@ -92,25 +92,25 @@ static void init_area(uint32_t write_size, uint8_t *area, unsigned pages, uintpt
                       .data = LFTL_INVALID_POINTER, .data_size = data_size,
                       .transaction_tracker = LFTL_INVALID_POINTER,
                       .next = LFTL_INVALID_POINTER,
-                      .ewlf_certificates = 2 }; /* what a log unit of 256 bytes has room for */
+                      .log_certificates = 2 }; /* what a log unit of 256 bytes has room for */
   lftl_init_lib();
-  if (2 == type) lftl_register_area_large(&ctx); else if (type) lftl_register_area_ewlf(&ctx); else lftl_register_area(&ctx);
+  if (2 == type) lftl_register_area_large(&ctx); else if (type) lftl_register_area_small(&ctx); else lftl_register_area(&ctx);
 }
 static void init(uint32_t write_size) { init_area(write_size, flash, 8, 64, 0); }
 
 /* CRC-64/NVME, bit by bit: the result of the CRC core of ftl_internal.h in
-   either of its forms; an EWLF record's checksum is
+   either of its forms; the checksum of a small area's record is
    ~crc64(crc64(-1, version little endian), data) */
 static uint64_t crc64(uint64_t crc, const uint8_t *b, unsigned n) {
   while (n--) { crc ^= *b++; for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0x9A6C9329AC4BC9B5ull & -(crc & 1)); }
   return crc;
 }
-static uint64_t ewlf_checksum(uint32_t version, const uint8_t *data, unsigned n) {
+static uint64_t small_checksum(uint32_t version, const uint8_t *data, unsigned n) {
   uint8_t v[4] = { (uint8_t)version, (uint8_t)(version >> 8), (uint8_t)(version >> 16), (uint8_t)(version >> 24) };
   return ~crc64(crc64(~(uint64_t)0, v, 4), data, n);
 }
 /* a meta field: version, checksum, little endian, zeros up to the write unit */
-static void ewlf_meta(uint8_t *m, unsigned size, uint32_t version, uint64_t checksum) {
+static void small_meta(uint8_t *m, unsigned size, uint32_t version, uint64_t checksum) {
   memset(m, 0, size);
   for (int i = 0; i < 4; i++) m[i] = (uint8_t)(version >> (8 * i));
   for (int i = 0; i < 8; i++) m[4 + i] = (uint8_t)(checksum >> (8 * i));
@@ -119,7 +119,7 @@ static void dump(const char *name, const uint8_t *b, unsigned n) {
   printf("  %s:", name); for (unsigned i = 0; i < n; i++) printf(" %02x", b[i]); printf("\n");
 }
 
-/* EWLF tests 7 to 11 use 8-byte write units and 64-byte data in 4 pages, 2
+/* The small-area tests 7 to 11 use 8-byte write units and 64-byte data in 4 pages, 2
    data units then 2 log units, built with 2 reserved pairs and 2 certificates
    per log unit: a record is 8 (start marker) + 64 + 16 (meta field) = 88
    bytes, 2 per page; a log pair is 8 (marker) + 16 (entry) + 8 (confirm) = 32
@@ -129,7 +129,7 @@ static void dump(const char *name, const uint8_t *b, unsigned n) {
    then the pair's marker, entry and confirm; a wrap erases the unit it
    enters first. After a reset lftl_complete_scan does the repair the
    scan found, if any, before the area is read. */
-static void ewlf_two_writes_then_torn(const uint8_t *d1, const uint8_t *d2) {
+static void small_two_writes_then_torn(const uint8_t *d1, const uint8_t *d2) {
   memset(flash, 0xFF, sizeof(flash));
   lftl_format(&ctx);
   lftl_write(&ctx, flash, d1, 64);
@@ -215,9 +215,9 @@ int main(int argc, char **argv) {
       lftl_write(&ctx, flash, d3, 64);
       break;
     }
-    printf("T%d/LF-9: EWLF on %s flash: write d1, power cut in d2 before its meta field, reset, write d3\n",
+    printf("T%d/LF-9: small area on %s flash: write d1, power cut in d2 before its meta field, reset, write d3\n",
            t, t == 7 ? "NOR (program = AND)" : "STM32U5-like (no reprogramming)");
-    ewlf_two_writes_then_torn(d1, d2);
+    small_two_writes_then_torn(d1, d2);
     lftl_complete_scan(&ctx);
     lftl_read(&ctx, buf, flash, 64); dump("after reset ", buf, 8);
     lftl_write(&ctx, flash, d3, 64);
@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
       lftl_write(&ctx, flash, d, 64);
       break;
     }
-    printf("T%d/LF-9: EWLF on %s flash: v2..v4, power cut in v5 before its confirm, reset, write v6\n",
+    printf("T%d/LF-9: small area on %s flash: v2..v4, power cut in v5 before its confirm, reset, write v6\n",
            t, t == 9 ? "NOR (program = AND)" : "STM32U5-like (no reprogramming)");
     memset(flash, 0xFF, sizeof(flash));
     lftl_format(&ctx);                                     /* v1 at area+424 */
@@ -272,9 +272,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 4; i++) d2[12 + i] = (uint8_t)(version >> (8 * i));
     const uint64_t entry_crc = ~crc64(~(uint64_t)0, d2 + 8, 8);
     for (int i = 0; i < 8; i++) d2[16 + i] = (uint8_t)(entry_crc >> (8 * i));
-    ewlf_meta(d2 + 32, 16, version, ewlf_checksum(version, d2, 64));
-    printf("T11/LF-10: EWLF, d2 holds a forged log pair, power cut in d2 before its meta field, reset\n");
-    ewlf_two_writes_then_torn(d1, d2);
+    small_meta(d2 + 32, 16, version, small_checksum(version, d2, 64));
+    printf("T11/LF-10: small, d2 holds a forged log pair, power cut in d2 before its meta field, reset\n");
+    small_two_writes_then_torn(d1, d2);
     lftl_complete_scan(&ctx);
     lftl_read(&ctx, buf, flash, 64);
     dump("read", buf, 32);
@@ -282,16 +282,16 @@ int main(int argc, char **argv) {
            memcmp(buf, d2, 64) ? "no" : "yes", (long)((uintptr_t)ctx.data - area_lo));
     break;
   }
-  case 12: { /* LF-11: EWLF record larger than a page */
+  case 12: { /* LF-11: record of a small area larger than a page */
     /* 16-byte write units: start marker 16, data 224, meta field 16 -> 256-byte
-       record on 256-byte pages, one per page: LFTL_AREA_EWLF would refuse this
+       record on 256-byte pages, one per page: LFTL_AREA_SMALL would refuse this
        content at compile time, registration refuses it at run time. */
     if (setjmp(jb)) return 0; /* registration may refuse the configuration */
     init_area(WU, flash + PG, 4, 224, 1);
     uint8_t d[224];
     memset(d, 0x11, sizeof(d));
     memset(flash, 0xA5, PG); /* page 0: whatever precedes the area */
-    printf("T12/LF-11: EWLF record of 256 bytes on 256-byte pages, format then one write\n");
+    printf("T12/LF-11: record of a small area, of 256 bytes on 256-byte pages, format then one write\n");
     lftl_format(&ctx);
     lftl_write(&ctx, flash + PG, d, sizeof(d));
     unsigned changed = 0;
@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
     lftl_read(&ctx, buf, flash + PG, 16);
     break;
   }
-  case 13: { /* LF-12: a header near the end of an EWLF area makes the scan read past it */
+  case 13: { /* LF-12: a header near the end of a small area makes the scan read past it */
     if (setjmp(jb)) return 0; /* registration may refuse the configuration */
     init_area(WU, flash + 4 * PG, 4, 32, 1); /* 64-byte records, 4 per page; 48-byte pairs, 4 per log unit */
     memset(flash, 0xFF, sizeof(flash));
@@ -314,7 +314,7 @@ int main(int argc, char **argv) {
     pair[20] = 1;                                    /* version 1 */
     const uint64_t entry_crc = ~crc64(~(uint64_t)0, pair + 16, 8);
     for (int i = 0; i < 8; i++) pair[24 + i] = (uint8_t)(entry_crc >> (8 * i));
-    printf("T13/LF-12: EWLF area holding only a log pair 48 bytes before its end, then lftl_read\n");
+    printf("T13/LF-12: small area holding only a log pair 48 bytes before its end, then lftl_read\n");
     lftl_read(&ctx, buf, flash + 4 * PG, 16);
     break;
   }

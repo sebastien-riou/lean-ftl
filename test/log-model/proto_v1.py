@@ -1,7 +1,7 @@
 """EWLF.md as first written: entries ordered by seq, computed from the entries that read
 valid; the active log unit is the one holding the highest valid seq; a full log unit makes
 the update erase the other one."""
-from ewlf_model import ProtoError, SOLID, V, E
+from log_model import ProtoError, SOLID, V, E
 
 
 class Ctx:

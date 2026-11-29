@@ -1,4 +1,4 @@
-"""Chunked area, design c2: the EWLF log of proto_v4, unchanged, whose record is a map of
+"""Chunked area, design c2: the small-area log of proto_v4, unchanged, whose record is a map of
 chunk locations, and a pool of erase units that holds the chunks. This module is the model of
 CHUNKED.md; the document is the reference, this docstring the summary. proto_c1.py is the
 first draft: the same log and the same map, a marker in every slot, and a pool whose head
@@ -7,7 +7,7 @@ evacuates every unit in its way, the full ones included.
 Pool: np units of spu slots. With several slots per unit a slot is a start marker 's' (zeros)
 then the chunk 'd'; with one slot per unit it is the chunk alone. The value of a chunk is
 (chunk index, value). The map is (slot of each chunk or None, head unit): the data word of the
-EWLF record. The commit of a map is the commit of an EWLF record, by the functions of
+record of a small area. The commit of a map is the commit of such a record, by the functions of
 proto_v4, imported.
 
 Rules of the pool:
@@ -37,7 +37,7 @@ Operations: a plain write opens the map record, writes its chunks in chunk order
 the map. A transaction writes its chunks first, each in a new slot, collecting when it needs
 room, then commits the map; an abort forgets its slots, which stay started.
 
-C2_BACKEND=abs replaces the EWLF log by its contract (proto_c2a.py): a commit that is cut
+C2_BACKEND=abs replaces the small-area log by its contract (proto_c2a.py): a commit that is cut
 leaves the old map, or either map at each later boot until a repair returns, or the new one.
 C2_BACKEND=v4p puts the map in the pair itself (proto_c2p.py): the record-in-the-pair variant
 of the log, proto_v4p, and no map units.
@@ -51,7 +51,7 @@ and their records are not used by proto_c2p).
 """
 import os
 
-from ewlf_model import E, V, SOLID, PowerCut, ProgErr, ProtoError
+from log_model import E, V, SOLID, PowerCut, ProgErr, ProtoError
 import proto_v4 as v4
 import proto_v4p as v4p
 
@@ -101,7 +101,7 @@ class Geometry:
 
 
 class BeV4:
-    """The commit of a map by the EWLF log of proto_v4."""
+    """The commit of a map by the small-area log of proto_v4."""
 
     @staticmethod
     def format(geo, flash, mapval):
@@ -176,7 +176,7 @@ class BeV4:
 
 
 class BeV4P:
-    """The commit of a map by the record-in-the-pair variant of the EWLF log (proto_v4p):
+    """The commit of a map by the record-in-the-pair variant of the small-area log (proto_v4p):
     the map is the data of the pair, and there are no map units."""
 
     @staticmethod
@@ -221,7 +221,7 @@ class BeV4P:
 
 
 class BeAbs:
-    """The contract of the EWLF log, in one pseudo word (current map, candidate, mode):
+    """The contract of the small-area log, in one pseudo word (current map, candidate, mode):
     - 'none': the current map is shown at every boot, without a write;
     - 'weak': a commit was cut in its entry: each boot elects the current map or the
       candidate, and repairs before it shows; the repair, cut, leaves the choice open or

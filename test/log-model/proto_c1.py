@@ -1,11 +1,11 @@
-"""Chunked area, design c1: the EWLF log of proto_v4, unchanged, whose record is a map of
+"""Chunked area, design c1: the small-area log of proto_v4, unchanged, whose record is a map of
 chunk locations, and a pool of erase units that holds the chunks. This module is the model of
 CHUNKED.md; the document is the reference, this docstring the summary.
 
 Pool: np units of spu slots. A slot is a start marker 's' (zeros) then the chunk 'd', whose
 value is (chunk index, value). The map is (slot of each chunk or None, head unit): the data
-word of the EWLF record. The commit of a map is the commit of an EWLF record, by the functions
-of proto_v4, imported.
+word of the record of a small area. The commit of a map is the commit of such a record, by the
+functions of proto_v4, imported.
 
 Rules of the pool:
 - slots are taken in order in the head unit, above its last started slot; a slot whose marker
@@ -27,13 +27,13 @@ Operations: a plain write opens the map record, writes its chunks in chunk order
 the map. A transaction writes its chunks first, each in a new slot, collecting when it needs
 room, then commits the map; an abort forgets its slots, which stay started.
 
-C1_BACKEND=abs replaces the EWLF log by its contract (proto_c1a.py): a commit that is cut
+C1_BACKEND=abs replaces the small-area log by its contract (proto_c1a.py): a commit that is cut
 leaves the old map, or either map at each later boot until a repair returns, or the new one.
 C1_COMBINE=1 lets a plain write and a transaction commit evacuate a unit in their own commit.
 """
 import os
 
-from ewlf_model import E, V, SOLID, PowerCut, ProgErr, ProtoError
+from log_model import E, V, SOLID, PowerCut, ProgErr, ProtoError
 import proto_v4 as v4
 
 KNOCKOUT = os.environ.get('C1_KNOCKOUT', '')
@@ -80,7 +80,7 @@ class Geometry:
 
 
 class BeV4:
-    """The commit of a map by the EWLF log of proto_v4."""
+    """The commit of a map by the small-area log of proto_v4."""
 
     @staticmethod
     def format(geo, flash, mapval):
@@ -155,7 +155,7 @@ class BeV4:
 
 
 class BeAbs:
-    """The contract of the EWLF log, in one pseudo word (current map, candidate, mode):
+    """The contract of the small-area log, in one pseudo word (current map, candidate, mode):
     - 'none': the current map is shown at every boot, without a write;
     - 'weak': a commit was cut in its entry: each boot elects the current map or the
       candidate, and repairs before it shows; the repair, cut, leaves the choice open or

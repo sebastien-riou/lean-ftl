@@ -1,6 +1,6 @@
 /* Measures what an interrupted page erase leaves on an STM32U5A5: on a page that was programmed,
  * and above all on a page that was ALREADY ERASED. EWLF.md, "Physics the design relies on": the
- * design of EWLF areas assumes that a cut erase of a unit whose cells were already erased leaves
+ * design of small areas assumes that a cut erase of a unit whose cells were already erased leaves
  * them erased, and the model checker loses data in two cuts when that is false.
  *
  * Not built by CMake. Paste it into Core/Src/main.c of the lean-ftl-stm32u5 testbench, just before

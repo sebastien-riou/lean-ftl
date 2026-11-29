@@ -1,7 +1,7 @@
 //Compatibility harness: one program, built against lean-ftl v0.1.0 (with
 //-DLFTL_V010, from the sources at that tag) or against the working tree, on
 //the same simulated flash: programming erased write units only, bits can
-//only go from 1 to 0. Regular areas only, v0.1.0 has no EWLF.
+//only go from 1 to 0. Regular areas only, v0.1.0 has no small.
 //
 //  gen  ws es data_size n_slots n_writes erase_all out_prefix
 //       format, then n_writes writes of the kinds in do_write(), then

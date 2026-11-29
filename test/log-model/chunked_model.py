@@ -2,7 +2,7 @@
 """Exhaustive model check of chunked-area protocols (CHUNKED.md) against the tearing model of
 doc/source/flash.rst.
 
-The flash model is the one of ewlf_model.py, imported: weak words (T2), cut erases (T4), the
+The flash model is the one of log_model.py, imported: weak words (T2), cut erases (T4), the
 STM32U5A5 refusal rule. What differs is what the application does and what is checked. The
 data is nchunks chunks. A session is a boot, then up to --app operations, each one of --ops:
 
@@ -12,13 +12,13 @@ data is nchunks chunks. A session is a boot, then up to --app operations, each o
 
 Operation k gives the value k to the chunks it writes. The content a boot shows must be the
 content some operation left when it committed (the format's is rank 0); the rank of that
-operation is then checked as a version is in ewlf_model.py:
+operation is then checked as a version is in log_model.py:
 
 - corrupt: a chunk does not read as a value written to it;
 - torn: every chunk reads a value, but no operation left that content (a mix of two states,
   or the content of an aborted transaction);
-- rollback, lost-ack, resurrection (--strict), boot-write (--clean-boot): as in ewlf_model.py;
-- loss, stuck: as in ewlf_model.py; nospace: an operation finds no room in the pool;
+- rollback, lost-ack, resurrection (--strict), boot-write (--clean-boot): as in log_model.py;
+- loss, stuck: as in log_model.py; nospace: an operation finds no room in the pool;
 - readback: within a session, the content read after an operation is not what it should be;
 - unproven-*: the content read before the repair of the scan (the two-phase scan: phase 1
   reads, phase 2 repairs) is corrupt, torn, or older than what was acknowledged or shown.
@@ -41,8 +41,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ewlf_model as em
-from ewlf_model import PowerCut, ProgErr, ProtoError, Chooser, next_prefix, IO
+import log_model as em
+from log_model import PowerCut, ProgErr, ProtoError, Chooser, next_prefix, IO
 
 FAILURES = ('stuck', 'loss', 'nospace')
 

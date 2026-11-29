@@ -25,7 +25,7 @@ for v in "${VARIANTS[@]}"; do
   # shellcheck disable=SC2086
   gcc -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$ROOT/liblean-ftl/include" \
-    -DGIT_VERSION=asan -DVERSION_TIMESTAMP=0 -DBUILD_TYPE=asan -DLFTL_EWLF_RESERVED_PAIRS=2 $opts \
+    -DGIT_VERSION=asan -DVERSION_TIMESTAMP=0 -DBUILD_TYPE=asan -DLFTL_LOG_RESERVED_PAIRS=2 $opts \
     "$ROOT/test/asan/asan_harness.c" "$ROOT/liblean-ftl/source/ftl.c" \
     -o "$OUTDIR/asan_harness-$name"
 done

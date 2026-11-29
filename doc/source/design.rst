@@ -7,7 +7,7 @@ Anti-tearing and wear leveling
 power cut at any instant, the block reads as the last committed version or as the one before it,
 never a mix of the two and never nothing. It also spreads the erases over the area, so that the
 data can be updated many more times than one page endures. This page describes how both are done
-for the three kinds of areas, regular, EWLF and large: the layout on the flash, how an update is written, how the first
+for the three kinds of areas, regular, small and large: the layout on the flash, how an update is written, how the first
 access after a reset locates the current data (the *scan*), what a power cut can leave behind and
 what the scan does about it, and what each update costs in wear. What the library relies on from
 the flash is on the :ref:`flash` page, whose statements R1 to R10, N1 to N5 and T1 to T5 are cited
@@ -23,10 +23,10 @@ Common ground
 **Versions and checksums.** Every copy of the data on the flash carries a 32-bit *version* and a
 *checksum*: in a regular area a 32-bit CRC of the data plus the version (the CRC32C core with the
 reciprocal form of its polynomial, which leaves its top 5 bits unused, ISSUES.md LFTL-014; the
-format of regular areas is frozen), in an EWLF area the 64-bit CRC-64/NVME of the version then
+format of regular areas is frozen), in a small area the 64-bit CRC-64/NVME of the version then
 the data. :c:func:`lftl_format` writes version 1; every update writes the current version plus
 one. A copy is *valid* when its checksum matches its data and version. In a regular area the
-valid copy with the highest version is the current one; in an EWLF area the current copy is the
+valid copy with the highest version is the current one; in a small area the current copy is the
 one its log names, and the version only ties the two together. The version is not expected to
 wrap: 4.3 billion updates exceed the endurance of any area.
 
@@ -43,8 +43,8 @@ the flash page): the value is in the first 4 bytes and the bytes next to it are 
 with it. A whole item therefore reads one of three ways: all erased, when it was never
 programmed; a value, with some bits still erased when a power cut interrupted its program; or all
 zeros. An update programs the data first, then the version and the checksum, then the end marker,
-last and in its own write unit: a copy whose end marker is complete is complete. An EWLF area
-keeps what decides apart from the data, in a log of its own: :ref:`design-ewlf`.
+last and in its own write unit: a copy whose end marker is complete is complete. A small area
+keeps what decides apart from the data, in a log of its own: :ref:`design-small`.
 
 **What a power cut leaves.** Of all the words an update programs, only the one being programmed at
 the instant of the cut can be left *weak*: the ones before it are complete, the ones after it
@@ -58,7 +58,7 @@ erased.
 
 **The scan reads and chooses; it never erases.** The first access to an area after a reset locates
 its current copy. The scan reads the flash and chooses. In a regular area what it programs is a
-word of zeros, on a flash that allows it; in an EWLF area it programs nothing, and what it finds
+word of zeros, on a flash that allows it; in a small area it programs nothing, and what it finds
 to repair is done by a separate call, when the application asks. It never erases, so that a power
 cut at every boot never costs an erase: wear stays what the application's own updates cost (T1.5
 of the threat model). In a regular area the slot with the highest valid version is taken, and its
@@ -74,8 +74,8 @@ end marker, read once, decides the rest:
   first: its version item is pinned to zeros, so that its checksum can never verify again and the
   slot cannot come back at a later boot as a "new" version once its end marker reads differently.
 
-In an EWLF area the log decides, and a decision whose last word may be weak is not trusted in
-place but copied above it before it is shown: :ref:`design-ewlf-scan`.
+In a small area the log decides, and a decision whose last word may be weak is not trusted in
+place but copied above it before it is shown: :ref:`design-small-scan`.
 
 **Pinning.** To pin a write unit is to program it to all zeros, whatever it holds. Every cell gets
 a full programming pulse, so a pinned unit reads zeros for good, and on flash with ECC it should
@@ -84,7 +84,7 @@ model says what remains to be measured there). Pinning needs a flash that accept
 program over a partially programmed unit, N3 of the flash page: an opt-in capability, declared
 per NVM with the ``zero_overwrite`` member of :c:type:`lftl_nvm_props_t`. The library never pins a
 unit that already reads all zeros: the STM32L5 and STM32U5 refuse that program, measured on both.
-Only regular areas pin; EWLF areas program nothing but write units that read erased. A pin or a
+Only regular areas pin; small areas program nothing but write units that read erased. A pin or a
 tombstone is one word program, made once, since the pinned word then reads zeros for good; a power
 cut during it leaves a word closer to settled, decided again at the next boot. Without
 ``zero_overwrite`` the scan pins nothing and, in a regular area, makes the same choices again at
@@ -226,18 +226,19 @@ Wear leveling
 Updates use the slots in turn, so each page of the area is erased once per ``ns`` updates: the
 area endures ``ns`` times what one page endures, and ``ns`` is the wear leveling factor given to
 :c:macro:`LFTL_AREA`. The price is ``ns`` times the pages the data needs, one slot per unit of the
-factor, even when the data is a few bytes. That is what EWLF areas are for.
+factor, even when the data is a few bytes. That is what small areas are for.
 
-.. _design-ewlf:
+.. _design-small:
 
-EWLF areas
-----------
+Small areas
+-----------
 
-An EWLF area, for Extreme Wear Leveling Factor, declared with :c:macro:`LFTL_AREA_EWLF` and
-registered with :c:func:`lftl_register_area_ewlf`, packs many copies of the data, the *records*,
-into each erase unit, and keeps apart, in a *log*, the word that says which record is current. An
-erase is paid once per unit's worth of updates instead of once per update. It is meant for data
-small compared to the page, and it gives up transactions: every update writes a whole record.
+A small area (an EWLF area, for Extreme Wear Leveling Factor, up to v0.5.1), declared with
+:c:macro:`LFTL_AREA_SMALL` and registered with :c:func:`lftl_register_area_small`, packs many
+copies of the data, the *records*, into each erase unit, and keeps apart, in a *log*, the word
+that says which record is current. An erase is paid once per unit's worth of updates instead of
+once per update. It is meant for data much shorter than a page, and it gives up transactions:
+every update writes a whole record.
 
 Its anti-tearing argument has no residual against the data: after any sequence of power cuts, at
 any instant, a boot shows the last version an update acknowledged or a newer one, a version shown
@@ -249,7 +250,7 @@ the same short window, and which the area reports before it happens.
 The area is at least 4 erase units, 2 for the log and from 2 to 256 for the data; at least 2
 records must fit in a unit; the erased bytes of the flash must read ``0xFF`` (R6 of the flash
 page); and the write callback must tell a program the flash refused from any other failure
-(:c:macro:`LFTL_NVM_STATUS_REFUSED`, R9). EWLF areas do not use ``zero_overwrite``: they only
+(:c:macro:`LFTL_NVM_STATUS_REFUSED`, R9). Small areas do not use ``zero_overwrite``: they only
 program write units that read erased.
 
 **The principle: a reading proves nothing, a returned program does.** A word a power cut left
@@ -349,9 +350,9 @@ then ``X`` *certificates*, one write unit each, programmed to all zeros:
   entered the other unit since*. An interrupted erase cannot be seen from inside the erased unit
   (T4), so that information is kept outside it.
 
-``R`` is :c:macro:`LFTL_EWLF_RESERVED_PAIRS`, 8, a build-time constant. ``X`` is a parameter of
-the area, the ``ewlf_certificates`` member of :c:type:`lftl_ctx_t`, with
-:c:macro:`LFTL_EWLF_CERTIFICATES`, 32, for the areas that leave it at zero. Both are part of the
+``R`` is :c:macro:`LFTL_LOG_RESERVED_PAIRS`, 8, a build-time constant. ``X`` is a parameter of
+the area, the ``log_certificates`` member of :c:type:`lftl_ctx_t`, with
+:c:macro:`LFTL_LOG_CERTIFICATES`, 32, for the areas that leave it at zero. Both are part of the
 on-flash format of the area, like the data size: nothing on the flash records them, and an area
 whose value changes must be formatted again. ``P`` follows: what the certificates and the
 reserved pairs leave. On the STM32U5, 16-byte write units and 8 KB erase units, a pair is 48
@@ -367,7 +368,7 @@ of log unit 1, generation 1. Log unit 0 stays erased. It is not protected agains
 for regular areas: a cut in its erase leaves cells that a later boot may read differently (T4),
 so an area whose format was cut must be formatted again before use.
 
-.. _design-ewlf-scan:
+.. _design-small-scan:
 
 Scan
 ^^^^
@@ -571,8 +572,8 @@ Wear leveling
 
 Each data unit is erased once per ``N`` x ``K`` updates, ``K`` records per unit and ``N`` data
 units, and each log unit once per 2 x ``P`` updates. The wear leveling factor of the area is the
-smaller of the two, and :c:macro:`LFTL_AREA_EWLF` sizes the data units so that ``N`` x ``K``
-reaches the factor asked for. For small data the log is the limit: on the STM32U5 with the
+smaller of the two, and :c:macro:`LFTL_AREA_SMALL` sizes the data units so that ``N`` x ``K``
+reaches the factor asked for. For short data the log is the limit: on the STM32U5 with the
 defaults, 2 x ``P`` is 304, about 3 million updates at 10 000 erase cycles, whatever the number
 of data units. The old records of a unit stay physically readable until the write order comes
 back to it (T1.8 of the threat model); nothing reads them through the API.
@@ -623,7 +624,7 @@ Limitations
 
 - one area holds one data of fixed size, and every update writes all of it;
 - no transactions: :c:func:`lftl_transaction_start` raises
-  :c:macro:`LFTL_ERROR_EWLF_TRANSACTION_UNSUPPORTED`;
+  :c:macro:`LFTL_ERROR_SMALL_TRANSACTION_UNSUPPORTED`;
 - two erase units of every area are its log, and the area needs two data units at least;
 - after a reset, an application that reads or writes the area without calling
   :c:func:`lftl_complete_scan` first gets :c:macro:`LFTL_ERROR_SCAN_PENDING` when the last
@@ -631,10 +632,10 @@ Limitations
 - the update that rolls over or switches costs one or two erases and the others none, so the
   update time is not uniform;
 - the design rests on two properties of the flash beyond the tearing model, in
-  :ref:`design-ewlf-checked`.
+  :ref:`design-small-checked`.
 
 A possible extension, not implemented: for data of a few tens of bytes the record could live in
-the pair itself, without data units, which halves the smallest area. Another: an EWLF area could
+the pair itself, without data units, which halves the smallest area. Another: a small area could
 serve as the journal of transactions that span several areas.
 
 .. _design-large:
@@ -644,12 +645,12 @@ Large areas
 
 A large area, declared with :c:macro:`LFTL_AREA_LARGE` and registered with
 :c:func:`lftl_register_area_large`, is meant for data of several erase units. A regular area and
-an EWLF area rewrite the whole data at every update; a large area cuts it into *chunks* of one
+a small area rewrite the whole data at every update; a large area cuts it into *chunks* of one
 erase unit each, keeps them in a *pool* of erase units, and rewrites only the chunks an update
 touches. A *map* says which pool unit holds each chunk; the map is replaced atomically by the log
-of an EWLF area, whose pairs hold it. It keeps:
+of a small area, whose pairs hold it. It keeps:
 
-- the guarantee of EWLF areas: after any sequence of power cuts at any instant, a boot shows the
+- the guarantee of small areas: after any sequence of power cuts at any instant, a boot shows the
   data the last acknowledged update left or a newer one, never takes back data it showed, never
   shows an update that was never acknowledged after older data was shown, and loses nothing. An
   update is atomic whatever the number of chunks it touches; the stuck state of
@@ -659,7 +660,7 @@ of an EWLF area, whose pairs hold it. It keeps:
 
 The pool must hold the chunks and one more unit, 65535 units at most, and a log unit must hold
 its certificates, its reserved pairs and 2 regular pairs of the map. The flash must meet what an
-EWLF area needs: R6 and R9 of the flash page.
+small area needs: R6 and R9 of the flash page.
 
 Layout
 ^^^^^^
@@ -723,7 +724,7 @@ the pool, which only a change behind the library can make, raises
 :c:macro:`LFTL_ERROR_NO_VALID_VERSION` rather than lead a read past the area, an update to take a
 unit the map holds for a free one, or a new map to carry it, which the next scan would reject,
 losing that update. The *head* is the pool unit the update that wrote the map filled last. The
-log units are those of an EWLF area, pairs then certificates; a pair is the marker, the map, the
+log units are those of a small area, pairs then certificates; a pair is the marker, the map, the
 meta field and the confirm, each programmed only after the one before it returned, so that a
 meta field that reads valid proves its map solid. The map of 64 KB on the STM32U5 is 26 bytes,
 its pair 80 bytes; that of 1 MB is 266 bytes, its pair 320 bytes.
@@ -739,7 +740,7 @@ A plain write covers a run of consecutive chunks:
 2. **the chunks**, in increasing order, each in the next free unit, erased right before: the bytes
    written from the caller, the others from the chunk's current copy, or erased when it has none;
 3. **the commit**: a pair whose map names the new units for the chunks written and the old ones
-   for the others, the head, and the checksum of the new data, appended to the log as an EWLF area
+   for the others, the head, and the checksum of the new data, appended to the log as a small area
    appends an entry, with a log switch when the live unit is full.
 
 Every chunk's program returned before the pair was started, so a map that the log names, names
@@ -762,7 +763,7 @@ hold a current chunk, which are left alone.
 **A unit is erased when the head enters it, whatever it reads.** A free unit that reads erased may
 hold the remains of an erase a power cut interrupted (T4); it is erased again before its chunk is
 programmed. Nothing is erased anywhere else, and nothing while a repair of the scan is pending;
-the erase is guarded as the rollover of an EWLF area is.
+the erase is guarded as the rollover of a small area is.
 
 **Wear.** The free units take the writes in turn, so the erases spread over every unit but those
 whose chunk never changes, which are never erased nor copied. ``W`` chunk writes over the life of
@@ -803,7 +804,7 @@ commit, so its size is bounded by the free units of the pool.
 Scan
 ^^^^
 
-The scan is that of an EWLF area: both log units read once, the decision is the newest valid pair
+The scan is that of a small area: both log units read once, the decision is the newest valid pair
 of the live unit, a pair being valid when the CRC of its meta field verifies over the map and the
 meta field and every unit the map names exists. The pool is not read. The repair, when the scan
 leaves one pending, copies a map, never data: the chunks of the map the decision names are intact,
@@ -812,9 +813,9 @@ since nothing is erased while a repair is pending.
 Why there is no rollback, no loss and no mixed content
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-1. *The map is the data of an EWLF pair.* What is shown is a map that a proven pair holds; the
+1. *The map is the data of a pair of the log.* What is shown is a map that a proven pair holds; the
    order of maps is that of their pairs; a map once shown is never outranked. This is the
-   argument of EWLF areas, which does not depend on what the data of a pair is.
+   argument of small areas, which does not depend on what the data of a pair is.
 2. *A map names only whole chunks*, each programmed into a unit whose erase returned in the same
    session, before the pair was started.
 3. *No erase destroys a chunk a boot can show.* A pool unit is erased only when the head enters
@@ -824,13 +825,13 @@ Why there is no rollback, no loss and no mixed content
 4. *The content is never mixed*: a single pair replaces the map.
 
 A cut in a chunk, or in the erase of a pool unit, leaves a unit no map names: the previous data,
-and the unit is free. A cut in the pair is a cut in the log, handled as in an EWLF area.
+and the unit is free. A cut in the pair is a cut in the log, handled as in a small area.
 
 Costs
 ^^^^^
 
 On the STM32U5A5, for data of 64 KB less 48 bytes, the best case of a regular area, estimates
-(``test/ewlf-model/chunked_sim.py --large``):
+(``test/log-model/chunked_sim.py --large``):
 
 .. list-table::
    :header-rows: 1
@@ -888,7 +889,7 @@ Everything else stands. What changes:
   erased: the previous version is taken and the torn slot left as it is; if its marker reads
   programmed at a later boot, the torn slot is taken then, a "late new" by one version. Both last
   until the application's next update, which erases the torn slot;
-- **an EWLF area behaves the same.** It never programs a write unit that does not read erased,
+- **a small area behaves the same.** It never programs a write unit that does not read erased,
   so it has no pin to lose. On a flash that refuses zeros over a weak word that reads erased, a
   marker, a confirm or a certificate is stepped over where the other flash would have taken it:
   one position or one word, and no change to what is shown.
@@ -907,7 +908,7 @@ old or the new committed version and nothing is lost; O2, no rollback below the 
 version; O3, no bricking; and the wear threat T1.5. "Until the next update" means the
 application's next completed update to the area: from then on the newest version is complete and
 ahead of any weak word, and the weak word goes when its slot or unit is reused. In a regular area
-the weak word is the end marker of the update a power cut interrupted; in an EWLF area it is a
+the weak word is the end marker of the update a power cut interrupted; in a small area it is a
 word of the record or of the pair the cut interrupted, or a word of a repair or of a switch.
 
 .. list-table::
@@ -932,13 +933,13 @@ word of the record or of the pair the cut interrupted, or a word of a repair or 
        was shown; each boot alone reads old or new
      - Closed: the torn slot is tombstoned at the first boot
      - Open until the next update; the numbering rule keeps it from becoming a version collision
-   * - EWLF area: any word of the log or of a record read one way at one boot, another way at a
+   * - Small area: any word of the log or of a record read one way at one boot, another way at a
        later one (T2, T3 not assumed)
      - None against the data: what a boot shows is proven or was copied by programs that returned,
        above everything a cut may have left. One repair at the boot that sees the change
      - Closed
      - Same
-   * - EWLF area: a run of log switch attempts, each cut inside its certificate or the marker
+   * - Small area: a run of log switch attempts, each cut inside its certificate or the marker
        right after it, as many as the area has certificates; or of repairs each cut, as many as a
        log unit has positions (:ref:`design-stuck-state`)
      - The area is stuck: it refuses to write, or to show a version it cannot prove (O3). No
@@ -947,9 +948,9 @@ word of the record or of the pair the cut interrupted, or a word of a repair or 
      - Open; the area reports how many such cuts are left before each of them, and
        :c:func:`lftl_format` brings it back
      - Same
-   * - Large area: everything above that applies to EWLF areas
-     - The same: its log is the log of an EWLF area, and its pool adds no way to the stuck state
-     - Same as for EWLF areas
+   * - Large area: everything above that applies to small areas
+     - The same: its log is the log of a small area, and its pool adds no way to the stuck state
+     - Same as for small areas
      - Same
    * - Large area: a cut in a chunk or in the erase of a pool unit
      - None: the unit is free, no map names it, the previous data is shown
@@ -975,33 +976,33 @@ word of the record or of the pair the cut interrupted, or a word of a repair or 
      - Same
    * - Power cut at every boot
      - Wear, availability (O3)
-     - Regular area: one word program per boot, on the same word, until one completes. EWLF area:
+     - Regular area: one word program per boot, on the same word, until one completes. Small area:
        nothing unless the application asks for the repair; then one pair per boot until one
        returns, and an erase only when a log unit has no position left
-     - Regular area: nothing is written at boot. EWLF area: same as with pinning
+     - Regular area: nothing is written at boot. Small area: same as with pinning
    * - Power cut during a pin, a tombstone, a repair or a switch
      - None by itself
      - The word is left weak and decided again at the next boot; a cut repair is a started
        position the next repair goes above
-     - n/a for regular areas; same for EWLF areas
+     - n/a for regular areas; same for small areas
    * - Torn erase, or reuse of cells that merely read erased (T4)
      - Corruption of what is written over them
      - Closed: a slot is erased right before every update, a data unit right before its first
        record, a log unit in the session that first writes to it, under a certificate; reading
-       erased is never trusted. EWLF areas assume that an interrupted erase of cells that were
-       already erased leaves them erased (:ref:`design-ewlf-checked`)
+       erased is never trusted. Small areas assume that an interrupted erase of cells that were
+       already erased leaves them erased (:ref:`design-small-checked`)
      - Same
    * - Weak word on flash with ECC (T1.13)
      - An NMI on read; a handler that does not return hangs the device (O3)
      - Regular area: one NMI at the first boot after the torn update, then the pin or the
-       tombstone programs a valid codeword. EWLF area: the read callback must survive the fault
+       tombstone programs a valid codeword. Small area: the read callback must survive the fault
        and return a value that is neither all erased nor all zeros (R7); the weak word is read at
        every boot until its unit is erased
-     - Regular area: no such target. EWLF area: same as with pinning
+     - Regular area: no such target. Small area: same as with pinning
    * - Hostile flash content (Case 2 of the threat model)
      - A wrong copy chosen, a version collision, memory safety
      - Slot, record and pair positions stay inside the area; crafted content can make the scan of
-       a regular area program one word of zeros, once per crafted word, and the repair of an EWLF
+       a regular area program one word of zeros, once per crafted word, and the repair of a small
        area program one pair or switch its log
      - Same, without the words of regular areas
    * - Stale data (T1.8)
@@ -1009,7 +1010,7 @@ word of the record or of the pair the cut interrupted, or a word of a repair or 
      - Accepted
      - Same
    * - Update time that depends on the state of the flash (O5)
-     - An EWLF update takes longer than usual; bounded
+     - An update of a small area takes longer than usual; bounded
      - An update steps over started positions, at most a unit's worth; a rollover is one erase and
        a log switch at most one erase, in every state; a regular-area update costs the same in
        every state
@@ -1017,9 +1018,9 @@ word of the record or of the pair the cut interrupted, or a word of a repair or 
    * - The model itself
      - T2, T3 and T4 are physics assumptions no vendor documents; N3 is documented on the STM32L5
        and STM32U5 only
-     - Regular areas rest on T2, T4, N3, and T3 for their second row. EWLF areas rest on T1, T2,
-       T4 and on the two properties of :ref:`design-ewlf-checked`; not on T3
-     - Regular areas rest on T2, T4, and T3 for their second row. EWLF areas: same as with pinning
+     - Regular areas rest on T2, T4, N3, and T3 for their second row. Small areas rest on T1, T2,
+       T4 and on the two properties of :ref:`design-small-checked`; not on T3
+     - Regular areas rest on T2, T4, and T3 for their second row. Small areas: same as with pinning
 
 One case depends on timing in both variants, the second row of regular areas: a marginal marker
 that reads complete at every boot that looks at it, then all erased before the next one. All its
@@ -1027,7 +1028,7 @@ programmed bits must cross the read threshold between two consecutive boots, wit
 between to see the partial state. Its consequence is a rollback by one version of data the
 application may have acted on, never a loss, since the previous version is complete. Pinning the
 current slot's end marker at every boot would close it, at the price of one word program per boot
-and per area; it is not done. EWLF areas do not have it: a confirm that read all zeros at one
+and per area; it is not done. Small areas do not have it: a confirm that read all zeros at one
 boot and reads erased at a later one costs a repair, which keeps the same version.
 
 Unchanged in both variants: wear driven by the application's updates (T1.5), a torn
@@ -1035,10 +1036,10 @@ Unchanged in both variants: wear driven by the application's updates (T1.5), a t
 
 .. _design-stuck-state:
 
-The stuck state of EWLF and large areas
----------------------------------------
+The stuck state of small and large areas
+----------------------------------------
 
-The one state in which an EWLF area refuses to proceed, :c:macro:`LFTL_ERROR_STUCK`. It is a
+The one state in which a small area refuses to proceed, :c:macro:`LFTL_ERROR_STUCK`. It is a
 state of the log, so it is the same for a large area, whose pairs are larger and fewer: the
 positions of ``O`` below are about 120 for a small map. It has
 two faces:
@@ -1102,12 +1103,12 @@ or after a reset before it asks for the repair. One thing the figure cannot see 
 that a cut left weak and that reads erased at this boot: the figure is right for this session,
 and T2 allows it to drop by more than one at a later boot.
 
-.. _design-ewlf-checked:
+.. _design-small-checked:
 
-How the design of EWLF areas was checked
-----------------------------------------
+How the design of small areas was checked
+-----------------------------------------
 
-**A model checker.** ``test/ewlf-model/ewlf_model.py``, in the repository, explores every
+**A model checker.** ``test/log-model/log_model.py``, in the repository, explores every
 reading of every weak word, every instant of a power cut and every number of updates per session,
 depth first over boots, against the tearing model of the flash page: a weak word reads its value,
 erased or garbage, drawn again at every boot; a word programmed into cells an interrupted erase
@@ -1142,7 +1143,7 @@ program of an update and of a repair is cut in turn, and on the STM32U5A5: :ref:
 How the design of large areas was checked
 -----------------------------------------
 
-The same model checker, with ``test/ewlf-model/chunked_model.py``: ``proto_c2.py`` is the pool,
+The same model checker, with ``test/log-model/chunked_model.py``: ``proto_c2.py`` is the pool,
 whose rules the library's large block follows, run with one slot per unit; ``proto_c2p.py`` puts
 it over ``proto_v4p.py``, the log with its data inside the pair, which is what a large area is;
 ``proto_c2a.py`` puts it over the contract of the log instead of the log, which has far fewer

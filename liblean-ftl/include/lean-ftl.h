@@ -69,13 +69,13 @@
 #define LFTL_ERROR_TRANSACTION_OVERWRITE 0x09
 /// Error: the write unit size is too large, max is defined by LFTL_WU_MAX_SIZE
 #define LFTL_ERROR_WU_SIZE_TOO_LARGE 0x0A
-/// Error: a transaction API call is attempted on an EWLF area, which does not support transactions
-#define LFTL_ERROR_EWLF_TRANSACTION_UNSUPPORTED 0x0B
-/// Error: an area or its NVM is badly configured, see ::lftl_register_area, ::lftl_register_area_ewlf and ::lftl_register_area_large; or a call is made on a type of area it does not apply to
+/// Error: a transaction API call is attempted on a small area, which does not support transactions
+#define LFTL_ERROR_SMALL_TRANSACTION_UNSUPPORTED 0x0B
+/// Error: an area or its NVM is badly configured, see ::lftl_register_area, ::lftl_register_area_small and ::lftl_register_area_large; or a call is made on a type of area it does not apply to
 #define LFTL_ERROR_BAD_CONFIG 0x0C
-/// Error: an EWLF or a large area is read or written while the repair its scan found is pending, see ::lftl_complete_scan
+/// Error: a small or a large area is read or written while the repair its scan found is pending, see ::lftl_complete_scan
 #define LFTL_ERROR_SCAN_PENDING 0x0D
-/// Error: an EWLF or a large area is stuck: it has no room left to make a decision solid, see ::lftl_scan_status
+/// Error: a small or a large area is stuck: it has no room left to make a decision solid, see ::lftl_scan_status
 #define LFTL_ERROR_STUCK 0x0E
 /// Error: an update or a transaction of a large area needs more free erase units than its pool has; nothing was changed
 #define LFTL_ERROR_LARGE_NO_SPACE 0x0F
@@ -94,26 +94,27 @@
 /// Status the ::nvm_write_t callback returns when the flash refused to program
 /// a write unit because it is not erased (PROGERR on the STM32L5 and STM32U5),
 /// the callback having programmed nothing at or above that unit (the units
-/// below it may be programmed). An EWLF or a large area steps over the
+/// below it may be programmed). A small or a large area steps over the
 /// position that holds the unit; everywhere else, and for any other non-zero
 /// status, the error is fatal (::LFTL_ERROR_LOW_LEVEL_WRITE).
 #define LFTL_NVM_STATUS_REFUSED 6
 
-#ifndef LFTL_EWLF_CERTIFICATES
-  /// Default number of certificate write units in each log unit of an EWLF
-  /// area, for the areas that leave ::lftl_ctx_struct::ewlf_certificates at 0:
+#ifndef LFTL_LOG_CERTIFICATES
+  /// Default number of certificate write units in each log unit of a small or
+  /// a large area, for the areas that leave ::lftl_ctx_struct::log_certificates at 0:
   /// the number of consecutive log switch attempts, each cut inside the same
   /// two program windows, after which the area is stuck.
-  #define LFTL_EWLF_CERTIFICATES 32
+  #define LFTL_LOG_CERTIFICATES 32
 #endif
 
-/// Number of log units of an EWLF area, on top of its data units.
-#define LFTL_EWLF_LOG_UNITS 2
+/// Number of log units of a small or a large area, on top of its data units
+/// or of its pool.
+#define LFTL_LOG_UNITS 2
 
-#ifndef LFTL_EWLF_RESERVED_PAIRS
-  /// Number of reserved pair positions in each log unit of an EWLF area: the
-  /// room a full log unit keeps to make a decision solid.
-  #define LFTL_EWLF_RESERVED_PAIRS 8
+#ifndef LFTL_LOG_RESERVED_PAIRS
+  /// Number of reserved pair positions in each log unit of a small or a large
+  /// area: the room a full log unit keeps to make a decision solid.
+  #define LFTL_LOG_RESERVED_PAIRS 8
 #endif
 
 /**
@@ -122,7 +123,7 @@
  * It erases one or more pages.
  * If `n_pages` = 0 it shall immediately return 0.
  *
- * The erased value it leaves is only constrained for EWLF areas, where erased
+ * The erased value it leaves is only constrained for small areas, where erased
  * bytes must read 0xFF (R6 and N1 of the "Flash requirements and assumptions" page).
  * \param base_address The start address of the range to erase
  * \param n_pages The number of physical pages to erase
@@ -151,7 +152,7 @@ typedef uint8_t (*nvm_erase_t)(void*base_address, unsigned int n_pages);
  * When the flash refuses to program a write unit because it is not erased,
  * the callback shall stop there, programming nothing at or above that unit,
  * and return ::LFTL_NVM_STATUS_REFUSED: a write unit that a power cut left
- * weak can read erased and still be refused, and an EWLF or a large area
+ * weak can read erased and still be refused, and a small or a large area
  * then steps over the position that holds it (R9 of the same page).
  *
  * The destination range may cross multiple physical page boundaries.
@@ -179,7 +180,7 @@ typedef uint8_t (*nvm_write_t)(void*dst_nvm_addr, const void*const src, uintptr_
  * The destination is in a regular RAM.
  *
  * On a flash where reading a write unit that a power cut left weak can fault
- * (an ECC error), an EWLF area needs the callback to survive the fault and
+ * (an ECC error), a small area needs the callback to survive the fault and
  * to fill that write unit with a value that is neither all 0xFF nor all
  * 0x00: the unit then counts as started and proves nothing.
  * 
@@ -217,9 +218,9 @@ typedef void (*error_handler_t)(uint32_t err_code);
 typedef struct lftl_nvm_props_struct {
   void*base;            /**< the base address of the entire NVM */
   uintptr_t size;       /**< the size of the entire NVM (used to select between direct access and nvm_read_t) */
-  uint32_t write_size;  /**< at least what the NVM is supporting, or a multiple of it: a power of two dividing `erase_size`, at most ::LFTL_WU_MAX_SIZE. On flash with ECC, at least the ECC codeword, so that each meta-data item of a regular area, and each marker, confirm and certificate of an EWLF area, is its own codeword (R2 of the "Flash requirements and assumptions" page) */
+  uint32_t write_size;  /**< at least what the NVM is supporting, or a multiple of it: a power of two dividing `erase_size`, at most ::LFTL_WU_MAX_SIZE. On flash with ECC, at least the ECC codeword, so that each meta-data item of a regular area, and each marker, confirm and certificate of a small area, is its own codeword (R2 of the "Flash requirements and assumptions" page) */
   uint32_t erase_size;  /**< at least what the NVM is supporting, or a multiple of it; an area is whole erase units (R1 of the "Flash requirements and assumptions" page) */
-  bool zero_overwrite;  /**< true if the NVM accepts programming a write unit to all zeros whatever it currently holds, as the STM32L5 and STM32U5 document (N3 of the "Flash requirements and assumptions" page): lean-ftl then pins, at the first access to a regular area after a reset, the word a power cut left weak, instead of leaving the decision to be made again at the next boot. false, the value of a zeroed initializer, when the NVM does not or when it is unknown: lean-ftl then never programs a unit that does not read erased. EWLF areas do not use it: they only program write units that read erased, and step over one the flash refuses (::LFTL_NVM_STATUS_REFUSED). */
+  bool zero_overwrite;  /**< true if the NVM accepts programming a write unit to all zeros whatever it currently holds, as the STM32L5 and STM32U5 document (N3 of the "Flash requirements and assumptions" page): lean-ftl then pins, at the first access to a regular area after a reset, the word a power cut left weak, instead of leaving the decision to be made again at the next boot. false, the value of a zeroed initializer, when the NVM does not or when it is unknown: lean-ftl then never programs a unit that does not read erased. Small areas do not use it: they only program write units that read erased, and step over one the flash refuses (::LFTL_NVM_STATUS_REFUSED). */
   nvm_erase_t erase;    /**< Erase function for this area. */
   nvm_write_t write;    /**< Write function for this area. */
   nvm_read_t read;      /**< Read function for this area. */
@@ -227,14 +228,14 @@ typedef struct lftl_nvm_props_struct {
   void *next;                     /**< Initialize it ::LFTL_INVALID_POINTER. */
 } lftl_nvm_props_t;
 
-/// Type of area registered with ::lftl_register_area, ::lftl_register_area_ewlf or ::lftl_register_area_large.
+/// Type of area registered with ::lftl_register_area, ::lftl_register_area_small or ::lftl_register_area_large.
 typedef enum {
   LFTL_AREA_TYPE_STD = 0,
-  LFTL_AREA_TYPE_EWLF = 1,
+  LFTL_AREA_TYPE_SMALL = 1,
   LFTL_AREA_TYPE_LARGE = 2,
 } lftl_area_type_t;
 
-/// What the scan of an EWLF or a large area found left to do, see ::lftl_scan_status.
+/// What the scan of a small or a large area found left to do, see ::lftl_scan_status.
 typedef enum {
   LFTL_REPAIR_NONE = 0,   /**< nothing: the area is readable and writable */
   LFTL_REPAIR_BURY = 1,   /**< a copy of the decision in the live log unit: one pair */
@@ -250,29 +251,29 @@ typedef struct {
   bool stuck;              /**< the area is stuck: only ::lftl_read_unproven and ::lftl_format work */
 } lftl_scan_status_t;
 
-/// What one reading of a log unit of an EWLF area gave. Internal.
+/// What one reading of a log unit of a small or a large area gave. Internal.
 typedef struct {
   int16_t started;      /**< last started pair position, -1 if none */
   int16_t newest;       /**< position of the newest valid entry, -1 if none */
   uint16_t gen;         /**< generation of the unit, meaningful when `newest` is not -1 */
   uint16_t certs_free;  /**< certificate write units reading erased */
   uint8_t flags;        /**< proven, closed, certified, newest entry confirmed */
-} lftl_ewlf_log_unit_t;
+} lftl_log_unit_t;
 
-/// What an EWLF or a large area knows about its log since its scan. Internal.
+/// What a small or a large area knows about its log since its scan. Internal.
 typedef struct {
-  lftl_ewlf_log_unit_t unit[2];
+  lftl_log_unit_t unit[2];
   uint32_t version;     /**< version of the decision */
-  int16_t rec_started;  /**< EWLF: last started record position in the decision's data unit, -2 until read */
-  uint8_t d_unit;       /**< EWLF: data unit of the decision's record; large: log unit of the decision's pair */
-  uint8_t d_pos;        /**< EWLF: position of the decision's record in its unit */
+  int16_t rec_started;  /**< small: last started record position in the decision's data unit, -2 until read */
+  uint8_t d_unit;       /**< small: data unit of the decision's record; large: log unit of the decision's pair */
+  uint8_t d_pos;        /**< small: position of the decision's record in its unit */
   uint8_t live;         /**< index of the live log unit */
   uint8_t pending;      /**< a ::lftl_repair_t */
   uint8_t stuck;        /**< no room for the pending repair, or a write found none */
   uint8_t data_check;   /**< large: 0 data not checked since the scan, 1 sound, 2 corrupt */
   int16_t d_q;          /**< large: position of the decision's pair in its log unit */
   uint16_t head;        /**< large: the pool unit filled last, 0xFFFF before the first */
-} lftl_ewlf_state_t;
+} lftl_log_state_t;
 
 /** @struct lftl_ctx_struct
  *  Structure defining the context for an LFTL area.
@@ -287,9 +288,9 @@ typedef struct lftl_ctx_struct {
   uintptr_t data_size;            /**< Size in bytes of the data in this LFTL area. */
   void *transaction_tracker;      /**< Initialize it ::LFTL_INVALID_POINTER. */
   void *next;                     /**< Initialize it ::LFTL_INVALID_POINTER. */
-  lftl_area_type_t area_type;     /**< Set by ::lftl_register_area, ::lftl_register_area_ewlf or ::lftl_register_area_large. Do not set manually. */
-  uint16_t ewlf_certificates;     /**< EWLF and large areas only: number of certificate write units in each log unit, 0 (the value a zeroed or shorter initializer leaves) for ::LFTL_EWLF_CERTIFICATES. Part of the on-flash format of the area, like `data_size`: an area whose value changes must be formatted again. */
-  lftl_ewlf_state_t ewlf;         /**< EWLF and large areas only: internal, needs no initialization. */
+  lftl_area_type_t area_type;     /**< Set by ::lftl_register_area, ::lftl_register_area_small or ::lftl_register_area_large. Do not set manually. */
+  uint16_t log_certificates;     /**< small and large areas only: number of certificate write units in each log unit, 0 (the value a zeroed or shorter initializer leaves) for ::LFTL_LOG_CERTIFICATES. Part of the on-flash format of the area, like `data_size`: an area whose value changes must be formatted again. */
+  lftl_log_state_t log;         /**< small and large areas only: internal, needs no initialization. */
 } lftl_ctx_t;
 
 /** @name Meta information API
@@ -384,7 +385,7 @@ void lftl_register_area(lftl_ctx_t*ctx);
 /// it can be recognized even outside of any LFTL area, e.g. by
 /// ::lftl_memread and ::lftl_memread_newer.
 /// This is called automatically by ::lftl_register_area and
-/// ::lftl_register_area_ewlf for their own NVM, so it only needs to be
+/// ::lftl_register_area_small for their own NVM, so it only needs to be
 /// called directly to register a physical NVM that is not (yet) backing
 /// any LFTL area.
 /// Registering an NVM whose base address is already covered by a
@@ -395,9 +396,9 @@ void lftl_register_area(lftl_ctx_t*ctx);
 void lftl_register_nvm(lftl_nvm_props_t*ctx);
 
 ////////////////////////////////////////////////////////////
-/// \brief Register an LFTL EWLF area
+/// \brief Register an LFTL small area
 ///
-/// Register an LFTL EWLF area. This allows to 
+/// Register an LFTL small area. This allows to 
 /// be able to copy data from the LFTL area into 
 /// another by using the write functions, i.e., without
 /// intermediate buffering.
@@ -405,14 +406,14 @@ void lftl_register_nvm(lftl_nvm_props_t*ctx);
 /// and before any other function (except the Meta information API group).
 ///
 /// The configuration is checked first, as for ::lftl_register_area, except
-/// that an EWLF area needs at least 4 erase units, 2 for its log and from 2
+/// that a small area needs at least 4 erase units, 2 for its log and from 2
 /// to 256 for its data, that at least 2 records (the data, a start marker and
-/// a meta field each, see ::LFTL_EWLF_RECORD_SIZE) must fit in one erase unit,
+/// a meta field each, see ::LFTL_SMALL_RECORD_SIZE) must fit in one erase unit,
 /// and that a log unit must hold its certificates
-/// (::lftl_ctx_struct::ewlf_certificates), ::LFTL_EWLF_RESERVED_PAIRS reserved
+/// (::lftl_ctx_struct::log_certificates), ::LFTL_LOG_RESERVED_PAIRS reserved
 /// pairs and at least 2 regular ones. The NVM's erased bytes must read 0xFF
 /// (R6 of the "Flash requirements and assumptions" page). The on-flash format
-/// of EWLF areas changed in v0.4.0: an area written by an earlier version is
+/// of small areas changed in v0.4.0: an area written by an earlier version is
 /// not read and must be formatted again.
 ///
 /// Nothing is read here. The first call that needs the area's content scans
@@ -422,14 +423,14 @@ void lftl_register_nvm(lftl_nvm_props_t*ctx);
 /// \param ctx Context of the LFTL area to register
 ///
 ////////////////////////////////////////////////////////////
-void lftl_register_area_ewlf(lftl_ctx_t*ctx);
+void lftl_register_area_small(lftl_ctx_t*ctx);
 
 ////////////////////////////////////////////////////////////
 /// \brief Register an LFTL large area
 ///
 /// A large area cuts its data into chunks of one erase unit each and keeps
 /// them in a pool of erase units; a map of where each chunk is, with a
-/// CRC-64 of the whole data, is the data of the pairs of an EWLF log. An
+/// CRC-64 of the whole data, is the data of the pairs of its log. An
 /// update rewrites only the chunks it touches, a transaction is atomic
 /// whatever the number of chunks it touches, and a power cut is never
 /// followed by a rollback (LARGE.md). Declare it with ::LFTL_AREA_LARGE: the
@@ -438,13 +439,13 @@ void lftl_register_area_ewlf(lftl_ctx_t*ctx);
 /// The configuration is checked first, as for ::lftl_register_area, except
 /// that the pool must hold the data and one more erase unit, at most 65535
 /// erase units, and that a log unit must hold its certificates
-/// (::lftl_ctx_struct::ewlf_certificates), ::LFTL_EWLF_RESERVED_PAIRS reserved
+/// (::lftl_ctx_struct::log_certificates), ::LFTL_LOG_RESERVED_PAIRS reserved
 /// pairs and at least 2 regular ones, a pair holding the map. The NVM's
 /// erased bytes must read 0xFF and its write callback must report a refused
 /// program (R6 and R9 of the "Flash requirements and assumptions" page).
 ///
 /// Nothing is read here. The first call that needs the area's content scans
-/// it, as for an EWLF area; the first call that uses its data checks the
+/// it, as for a small area; the first call that uses its data checks the
 /// data against its checksum, unless ::lftl_check_data did. After a reset,
 /// set `ctx->data` to ::LFTL_INVALID_POINTER or register again.
 /// \param ctx Context of the LFTL area to register
@@ -486,16 +487,16 @@ void lftl_format(lftl_ctx_t*ctx);//NOT covered by anti-tearing
 lftl_ctx_t*lftl_get_ctx_std(const void*const addr);
 
 ////////////////////////////////////////////////////////////
-/// \brief Retrieve the EWLF LFTL context correponding to an
+/// \brief Retrieve the small LFTL context correponding to an
 /// address, if any.
 ///
-/// Only searches areas registered with ::lftl_register_area_ewlf.
+/// Only searches areas registered with ::lftl_register_area_small.
 /// See ::lftl_get_ctx to search all area types at once.
 ///
 /// \param addr Address to search
 /// \returns a valid LFTL context or LFTL_INVALID_POINTER
 ////////////////////////////////////////////////////////////
-lftl_ctx_t*lftl_get_ctx_ewlf(const void*const addr);
+lftl_ctx_t*lftl_get_ctx_small(const void*const addr);
 
 ////////////////////////////////////////////////////////////
 /// \brief Retrieve the large LFTL context correponding to an
@@ -514,9 +515,9 @@ lftl_ctx_t*lftl_get_ctx_large(const void*const addr);
 /// address, if any.
 ///
 /// Searches areas of every type: std (::lftl_register_area), then
-/// EWLF (::lftl_register_area_ewlf), then large
+/// small (::lftl_register_area_small), then large
 /// (::lftl_register_area_large). See ::lftl_get_ctx_std,
-/// ::lftl_get_ctx_ewlf and ::lftl_get_ctx_large to search only one area type.
+/// ::lftl_get_ctx_small and ::lftl_get_ctx_large to search only one area type.
 ///
 /// \param addr Address to search
 /// \returns a valid LFTL context or LFTL_INVALID_POINTER
@@ -524,12 +525,12 @@ lftl_ctx_t*lftl_get_ctx_large(const void*const addr);
 lftl_ctx_t*lftl_get_ctx(const void*const addr);
 
 ////////////////////////////////////////////////////////////
-/// \brief Indicates if the LFTL context is an EWLF area.
+/// \brief Indicates if the LFTL context is a small area.
 ///
 /// \param ctx A valid LFTL context
 /// \returns 0 or 1
 ////////////////////////////////////////////////////////////
-bool lftl_is_ewlf(const lftl_ctx_t*const ctx);
+bool lftl_is_small(const lftl_ctx_t*const ctx);
 
 ////////////////////////////////////////////////////////////
 /// \brief Indicates if the LFTL context is a large area.
@@ -542,7 +543,7 @@ bool lftl_is_large(const lftl_ctx_t*const ctx);
 ////////////////////////////////////////////////////////////
 /// \brief State of an area after its scan: remaining cuts, pending repair
 ///
-/// For an EWLF or a large area: scans the area if nothing did since the
+/// For a small or a large area: scans the area if nothing did since the
 /// reset. The scan reads the two log units once and checks one record or
 /// one map, and programs or erases nothing. When the last session was cut,
 /// or when a write unit that an older cut left weak reads differently, the
@@ -995,34 +996,35 @@ typedef lftl_dat_t __attribute__ ((aligned (LFTL_PAGE_SIZE))) flash_sw_page_t[SI
   struct {area_content} _##name##_data;\
   };
 
-/// Size in bytes of an EWLF record's start marker, as laid out at run time:
-/// one write unit.
-#define LFTL_EWLF_FLAG_SIZE (LFTL_WU_SIZE)
+/// Size in bytes of the start marker of a small area's record, as laid out at
+/// run time: one write unit.
+#define LFTL_SMALL_FLAG_SIZE (LFTL_WU_SIZE)
 
-/// Size in bytes of an EWLF record's meta field (a 32-bit version and a
-/// 64-bit checksum), as laid out at run time: 12 bytes rounded up to whole
-/// write units.
-#define LFTL_EWLF_META_SIZE LFTL_ROUND_UP(12,LFTL_WU_SIZE)
+/// Size in bytes of the meta field of a small area's record (a 32-bit version
+/// and a 64-bit checksum), as laid out at run time: 12 bytes rounded up to
+/// whole write units.
+#define LFTL_SMALL_META_SIZE LFTL_ROUND_UP(12,LFTL_WU_SIZE)
 
-#define LFTL_EWLF_RECORDS_PER_PAGE(record_size) (LFTL_PAGE_SIZE/(record_size))
-/// Size in bytes of one EWLF record of `area_content`, as laid out at run time:
-/// the start marker, the data rounded up to whole write units, then the meta
-/// field.
-#define LFTL_EWLF_RECORD_SIZE(area_content) (\
-  LFTL_EWLF_FLAG_SIZE + LFTL_EWLF_META_SIZE \
+#define LFTL_SMALL_RECORDS_PER_PAGE(record_size) (LFTL_PAGE_SIZE/(record_size))
+/// Size in bytes of one record of a small area of `area_content`, as laid out
+/// at run time: the start marker, the data rounded up to whole write units,
+/// then the meta field.
+#define LFTL_SMALL_RECORD_SIZE(area_content) (\
+  LFTL_SMALL_FLAG_SIZE + LFTL_SMALL_META_SIZE \
   + LFTL_ROUND_UP(sizeof(struct {area_content}),LFTL_WU_SIZE))
 
-/// Declare an LFTL area with Extreme Wear Leveling Factor: the data units
+/// Declare a small LFTL area (an "EWLF" area, for Extreme Wear Leveling
+/// Factor, up to v0.5.1): the data units
 /// that hold `wear_leveling_factor` records, 2 at least, plus the
-/// ::LFTL_EWLF_LOG_UNITS log units. The log units bound the factor the area
+/// ::LFTL_LOG_UNITS log units. The log units bound the factor the area
 /// reaches whatever the number of data units: twice the regular pairs of a
 /// log unit.
 /// \param name Name of the LFTL area.
 /// \param area_content Members of the LFTL area.
 /// \param wear_leveling_factor Only integers are supported, minimum is 2.
-#define LFTL_AREA_EWLF(name, area_content, wear_leveling_factor) union {\
-  _Static_assert(LFTL_EWLF_RECORDS_PER_PAGE(LFTL_EWLF_RECORD_SIZE(area_content)) >= 2, "EWLF area " #name ": at least 2 records must fit in a page");\
-  flash_sw_page_t name##_pages[LFTL_EWLF_LOG_UNITS + LFTL_MAX(2,LFTL_DIV_CEIL(wear_leveling_factor,LFTL_EWLF_RECORDS_PER_PAGE(LFTL_EWLF_RECORD_SIZE(area_content))))];\
+#define LFTL_AREA_SMALL(name, area_content, wear_leveling_factor) union {\
+  _Static_assert(LFTL_SMALL_RECORDS_PER_PAGE(LFTL_SMALL_RECORD_SIZE(area_content)) >= 2, "small area " #name ": at least 2 records must fit in a page");\
+  flash_sw_page_t name##_pages[LFTL_LOG_UNITS + LFTL_MAX(2,LFTL_DIV_CEIL(wear_leveling_factor,LFTL_SMALL_RECORDS_PER_PAGE(LFTL_SMALL_RECORD_SIZE(area_content))))];\
   struct {area_content} name##_data;\
   struct {area_content};\
   struct {area_content} _##name##_data;\
@@ -1033,7 +1035,7 @@ typedef lftl_dat_t __attribute__ ((aligned (LFTL_PAGE_SIZE))) flash_sw_page_t[SI
 #define LFTL_LARGE_CHUNKS(area_content) LFTL_PAGES(sizeof(struct {area_content}))
 
 /// Declare a large area: `pool_pages` erase units that hold the chunks of
-/// the data, one erase unit each, then the ::LFTL_EWLF_LOG_UNITS log units.
+/// the data, one erase unit each, then the ::LFTL_LOG_UNITS log units.
 /// The pool needs the chunks of the data and one more erase unit at least;
 /// to allow a transaction or an update of `k` chunks, the chunks plus `k`;
 /// for wear, the chunks never rewritten plus the chunk writes over the life
@@ -1043,7 +1045,7 @@ typedef lftl_dat_t __attribute__ ((aligned (LFTL_PAGE_SIZE))) flash_sw_page_t[SI
 /// \param pool_pages Number of erase units of the pool.
 #define LFTL_AREA_LARGE(name, area_content, pool_pages) union {\
   _Static_assert((pool_pages) >= LFTL_LARGE_CHUNKS(area_content) + 1, "large area " #name ": the pool must hold the data and one more page");\
-  flash_sw_page_t name##_pages[(pool_pages) + LFTL_EWLF_LOG_UNITS];\
+  flash_sw_page_t name##_pages[(pool_pages) + LFTL_LOG_UNITS];\
   struct {area_content} name##_data;\
   struct {area_content};\
   struct {area_content} _##name##_data;\

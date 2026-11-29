@@ -34,5 +34,5 @@ and use a buffer in RAM to group write operations as demonstrated in the ``singl
 Memory layout and algorithms
 ----------------------------
 
-The layout of regular and EWLF areas, how an update is written, how the first access after a reset
+The layout of regular and small areas, how an update is written, how the first access after a reset
 finds the current data and what a power cut can leave behind are on the :ref:`design` page.

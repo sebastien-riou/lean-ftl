@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exhaustive model check of EWLF commit protocols against the tearing model of
+"""Exhaustive model check of the commit protocols of small areas against the tearing model of
 doc/source/flash.rst.
 
 - T1: a power cut affects only the word being programmed or the unit being erased.
@@ -31,7 +31,7 @@ first over boots, and checks each shown version against the oracle:
   was not cut (the clean-boot requirement; a weak word from an older cut reading
   differently is the usual cause).
 
-Usage: ewlf_model.py --protocol NAME [--cuts N] [--boots N] [--app N] [--strict]
+Usage: log_model.py --protocol NAME [--cuts N] [--boots N] [--app N] [--strict]
        [--geometry nd,rpu,nl,ppu] [--ignore stuck,...] [--clean-boot] [--weak-erased]
        [--mem-mb N]
        (NAME loads proto_NAME.py; the last line prints the highest acknowledged write;
@@ -379,8 +379,8 @@ def main():
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (a.mem_mb << 20, a.mem_mb << 20))
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    # the protocols import ewlf_model: make it this module, not a second copy
-    sys.modules.setdefault('ewlf_model', sys.modules[__name__])
+    # the protocols import log_model: make it this module, not a second copy
+    sys.modules.setdefault('log_model', sys.modules[__name__])
     proto = importlib.import_module('proto_' + a.protocol)
     geo = getattr(proto, 'Geometry', Geometry)(*[int(x) for x in a.geometry.split(',')])
     stats = {'sessions': 0, 'states': 0, 'acked': 0}

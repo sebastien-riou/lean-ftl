@@ -54,8 +54,8 @@ extern data_flash_t nvm;
 extern lftl_nvm_props_t nvm_props;
 extern lftl_ctx_t nvma;
 extern lftl_ctx_t nvmb;
-extern lftl_ctx_t ewlfa;
-extern lftl_ctx_t ewlfb;
+extern lftl_ctx_t smalla;
+extern lftl_ctx_t smallb;
 extern lftl_nvm_props_t nvm_props2;
 extern lftl_ctx_t nvmc;
 extern lftl_nvm_props_t nvm_props3;
@@ -397,24 +397,24 @@ void tearing_sim_lftl_transaction_abort(lftl_ctx_t*ctx){
   //call LFTL
   lftl_transaction_abort(ctx);
 }
-//What an application does with its EWLF areas after a reset, before it reads
+//What an application does with its small areas after a reset, before it reads
 //or writes them: the repair the scan found pending, if any
-static void boot_ewlf(lftl_ctx_t*ctx){
+static void boot_small(lftl_ctx_t*ctx){
   lftl_complete_scan(ctx);
 }
 bool nvm_is_equal(data_flash_t*expected){
   data_flash_t read_val;
-  boot_ewlf(&ewlfa);
-  boot_ewlf(&ewlfb);
+  boot_small(&smalla);
+  boot_small(&smallb);
   lftl_read(&nvma,&read_val.a_data,&nvm.a_data,sizeof(nvm.a_data));
   if(memcmp(&read_val.a_data,&expected->a_data,sizeof(nvm.a_data))) return 0;
   lftl_read(&nvmb,&read_val.b_data,&nvm.b_data,sizeof(nvm.b_data));
   if(memcmp(&read_val.b_data,&expected->b_data,sizeof(nvm.b_data))) return 0;
-  lftl_read(&ewlfa,&read_val.ewlfa_data,&nvm.ewlfa_data,sizeof(nvm.ewlfa_data));
-  if(memcmp(&read_val.ewlfa_data,&expected->ewlfa_data,sizeof(nvm.ewlfa_data))) return 0;
-  lftl_read(&ewlfb,&read_val.ewlfb_data,&nvm.ewlfb_data,sizeof(nvm.ewlfb_data));
-  if(memcmp(&read_val.ewlfb_data,&expected->ewlfb_data,sizeof(nvm.ewlfb_data))) return 0;
-  boot_ewlf(&largea);
+  lftl_read(&smalla,&read_val.smalla_data,&nvm.smalla_data,sizeof(nvm.smalla_data));
+  if(memcmp(&read_val.smalla_data,&expected->smalla_data,sizeof(nvm.smalla_data))) return 0;
+  lftl_read(&smallb,&read_val.smallb_data,&nvm.smallb_data,sizeof(nvm.smallb_data));
+  if(memcmp(&read_val.smallb_data,&expected->smallb_data,sizeof(nvm.smallb_data))) return 0;
+  boot_small(&largea);
   lftl_read(&largea,&read_val.largea_data,&nvm.largea_data,sizeof(nvm.largea_data));
   if(memcmp(&read_val.largea_data,&expected->largea_data,sizeof(nvm.largea_data))) return 0;
   return 1;
@@ -435,13 +435,13 @@ bool nvm_is_equal(data_flash_t*expected){
 #define SWEEP_FORMAT_PERIOD 256
 #define SWEEP_FULL_PERIOD 64
 #define N_SWEEP_AREAS 7
-static lftl_ctx_t*const sweep_areas[N_SWEEP_AREAS] = {&nvma,&nvmb,&ewlfa,&ewlfb,&nvmc,&nvmd,&largea};
+static lftl_ctx_t*const sweep_areas[N_SWEEP_AREAS] = {&nvma,&nvmb,&smalla,&smallb,&nvmc,&nvmd,&largea};
 static data_flash_t sweep_nvm;
 static data_flash_t sweep_ref;
 static data_flash_t sweep_ref_previous;
 static struct {
   void*data;
-  lftl_ewlf_state_t ewlf;
+  lftl_log_state_t log;
 } sweep_ctx[N_SWEEP_AREAS];
 static bool sweep_snapshot_valid; //inside the loop of a sweep
 static bool sweep_full;           //this cut checks and writes every area
@@ -454,7 +454,7 @@ static void sweep_snapshot(){
   sweep_ref_previous = nvm_ref_previous_state;
   for(unsigned int i=0;i<N_SWEEP_AREAS;i++){
     sweep_ctx[i].data = sweep_areas[i]->data;
-    sweep_ctx[i].ewlf = sweep_areas[i]->ewlf;
+    sweep_ctx[i].log = sweep_areas[i]->log;
   }
   sweep_snapshot_valid = 1;
 }
@@ -467,7 +467,7 @@ static void sweep_restore(){
   memset(area_seen_new,0,sizeof(area_seen_new));
   for(unsigned int i=0;i<N_SWEEP_AREAS;i++){
     sweep_areas[i]->data = sweep_ctx[i].data;
-    sweep_areas[i]->ewlf = sweep_ctx[i].ewlf;
+    sweep_areas[i]->log = sweep_ctx[i].log;
     sweep_areas[i]->transaction_tracker = LFTL_INVALID_POINTER;
   }
 }
@@ -487,21 +487,21 @@ static bool sweep_examines(const lftl_ctx_t*ctx){
 typedef enum { AREA_NEW, AREA_OLD, AREA_CORRUPT } area_state_t;
 static area_state_t area_state(lftl_ctx_t*ctx, void*data, const void*ref, const void*prev, uintptr_t size){
   uint8_t read_val[size];
-  if(lftl_is_ewlf(ctx) || lftl_is_large(ctx)) boot_ewlf(ctx);
+  if(lftl_is_small(ctx) || lftl_is_large(ctx)) boot_small(ctx);
   lftl_read(ctx,read_val,data,size);
   if(0 == memcmp(read_val,ref,size)) return AREA_NEW;
   if(0 == memcmp(read_val,prev,size)) return AREA_OLD;
   return AREA_CORRUPT;
 }
-static const char*const checked_area_names[N_CHECKED_AREAS] = {"a","b","ewlfa","ewlfb","largea"};
-static lftl_ctx_t*const checked_areas[N_CHECKED_AREAS] = {&nvma,&nvmb,&ewlfa,&ewlfb,&largea};
+static const char*const checked_area_names[N_CHECKED_AREAS] = {"a","b","smalla","smallb","largea"};
+static lftl_ctx_t*const checked_areas[N_CHECKED_AREAS] = {&nvma,&nvmb,&smalla,&smallb,&largea};
 //`examined` says which areas were looked at, see sweep_examines
 static void nvm_states(area_state_t states[N_CHECKED_AREAS], bool examined[N_CHECKED_AREAS]){
   for(unsigned int i=0;i<N_CHECKED_AREAS;i++) examined[i] = sweep_examines(checked_areas[i]);
   if(examined[0]) states[0] = area_state(&nvma,&nvm.a_data,&nvm_ref.a_data,&nvm_ref_previous_state.a_data,sizeof(nvm.a_data));
   if(examined[1]) states[1] = area_state(&nvmb,&nvm.b_data,&nvm_ref.b_data,&nvm_ref_previous_state.b_data,sizeof(nvm.b_data));
-  if(examined[2]) states[2] = area_state(&ewlfa,&nvm.ewlfa_data,&nvm_ref.ewlfa_data,&nvm_ref_previous_state.ewlfa_data,sizeof(nvm.ewlfa_data));
-  if(examined[3]) states[3] = area_state(&ewlfb,&nvm.ewlfb_data,&nvm_ref.ewlfb_data,&nvm_ref_previous_state.ewlfb_data,sizeof(nvm.ewlfb_data));
+  if(examined[2]) states[2] = area_state(&smalla,&nvm.smalla_data,&nvm_ref.smalla_data,&nvm_ref_previous_state.smalla_data,sizeof(nvm.smalla_data));
+  if(examined[3]) states[3] = area_state(&smallb,&nvm.smallb_data,&nvm_ref.smallb_data,&nvm_ref_previous_state.smallb_data,sizeof(nvm.smallb_data));
   if(examined[4]) states[4] = area_state(&largea,&nvm.largea_data,&nvm_ref.largea_data,&nvm_ref_previous_state.largea_data,sizeof(nvm.largea_data));
 }
 //One boot: every checked area reads the new state or the old one, and none
@@ -533,10 +533,10 @@ static void simulate_reboot(){
   nvma.transaction_tracker = LFTL_INVALID_POINTER;
   nvmb.data = LFTL_INVALID_POINTER;
   nvmb.transaction_tracker = LFTL_INVALID_POINTER;
-  ewlfa.data = LFTL_INVALID_POINTER;
-  ewlfa.transaction_tracker = LFTL_INVALID_POINTER;
-  ewlfb.data = LFTL_INVALID_POINTER;
-  ewlfb.transaction_tracker = LFTL_INVALID_POINTER;
+  smalla.data = LFTL_INVALID_POINTER;
+  smalla.transaction_tracker = LFTL_INVALID_POINTER;
+  smallb.data = LFTL_INVALID_POINTER;
+  smallb.transaction_tracker = LFTL_INVALID_POINTER;
   nvmc.data = LFTL_INVALID_POINTER;
   nvmc.transaction_tracker = LFTL_INVALID_POINTER;
   nvmd.data = LFTL_INVALID_POINTER;
@@ -572,8 +572,8 @@ void tearing_sim_write_after_recovery(){
   for(unsigned int i=0;i<N_CHECKED_AREAS;i++) examined[i] = sweep_examines(checked_areas[i]);
   if(examined[0]) tearing_sim_write_area(&nvma,&nvm.a_data,sizeof(nvm.a_data));
   if(examined[1]) tearing_sim_write_area(&nvmb,&nvm.b_data,sizeof(nvm.b_data));
-  if(examined[2]) tearing_sim_write_area(&ewlfa,&nvm.ewlfa_data,sizeof(nvm.ewlfa_data));
-  if(examined[3]) tearing_sim_write_area(&ewlfb,&nvm.ewlfb_data,sizeof(nvm.ewlfb_data));
+  if(examined[2]) tearing_sim_write_area(&smalla,&nvm.smalla_data,sizeof(nvm.smalla_data));
+  if(examined[3]) tearing_sim_write_area(&smallb,&nvm.smallb_data,sizeof(nvm.smallb_data));
   if(examined[4]) tearing_sim_write_area(&largea,&nvm.largea_data,sizeof(nvm.largea_data));
   tearing_sim_check_nvm();
 }
@@ -885,9 +885,9 @@ void write_func_using_transaction(lftl_ctx_t*ctx,void*dst_nvm_addr, const void*c
   transaction_commit_func(ctx);
 }
 
-void ewlf_basic_test(){
+void small_basic_test(){
   DEBUG_PRINTLN(__func__);
-  lftl_ctx_t*ctx = &ewlfa;
+  lftl_ctx_t*ctx = &smalla;
   void*dst_nvm_addr = nvm.data4;
   uintptr_t size = sizeof(nvm.data4);
   uint8_t src[size];
@@ -898,12 +898,12 @@ void ewlf_basic_test(){
   }
 }
 
-//Sum of erase_cnt[] over every physical page belonging to an EWLF area's
+//Sum of erase_cnt[] over every physical page belonging to a small area's
 //own erase units (skips ctx->area's own page range computation duplicating
 //ftl_internal.h's private record layout: this only needs page granularity,
 //which is already public via ctx->area/ctx->area_size/LFTL_PAGE_SIZE).
 #ifdef HAS_TEARING_SIMULATION
-uint32_t ewlf_area_erase_cnt_sum(lftl_ctx_t*ctx){
+uint32_t small_area_erase_cnt_sum(lftl_ctx_t*ctx){
   const unsigned int first_page = ((uintptr_t)ctx->area - (uintptr_t)&nvm) / LFTL_PAGE_SIZE;
   const unsigned int n_area_pages = ctx->area_size / LFTL_PAGE_SIZE;
   uint32_t sum = 0;
@@ -915,37 +915,37 @@ uint32_t ewlf_area_erase_cnt_sum(lftl_ctx_t*ctx){
 #else
 //erase_cnt[] only exists in the tearing simulation: on a target there is
 //nothing to count, and the checks based on it are skipped
-uint32_t ewlf_area_erase_cnt_sum(lftl_ctx_t*ctx){
+uint32_t small_area_erase_cnt_sum(lftl_ctx_t*ctx){
   (void)ctx;
   return 0;
 }
 static const bool erase_cnt_enabled = 0;
 #endif
 
-void ewlf_packing_test(){
+void small_packing_test(){
   DEBUG_PRINTLN(__func__);
-  lftl_ctx_t*ctx = &ewlfa;
+  lftl_ctx_t*ctx = &smalla;
   void*dst_nvm_addr = nvm.data4;
   uintptr_t size = sizeof(nvm.data4);
   uint8_t src[size];
 
   //right after the preamble's format, exactly one record has been written
-  //(in the topmost erase unit); a real EWLF area packs several records per
+  //(in the topmost erase unit); a real small area packs several records per
   //erase unit, so one more write here must NOT need a fresh erase.
   //erase_cnt[] is only tracked during test_and_simulate_tearing's own
   //untorn reference run (erase_cnt_enabled is off for the rest of its
   //tearing-injection sweep), so this check is only meaningful then.
-  const uint32_t before = ewlf_area_erase_cnt_sum(ctx);
+  const uint32_t before = small_area_erase_cnt_sum(ctx);
   stateful_prng_fill(src,size);
   write_func(ctx,dst_nvm_addr,src,size);
   read_and_check(ctx,dst_nvm_addr,src,size);
-  const uint32_t after = ewlf_area_erase_cnt_sum(ctx);
+  const uint32_t after = small_area_erase_cnt_sum(ctx);
   if(erase_cnt_enabled && (after != before)) throw_exception(ERROR_VERIFICATION_FAIL);
 }
 
-void ewlf_rollover_test(){
+void small_rollover_test(){
   DEBUG_PRINTLN(__func__);
-  lftl_ctx_t*ctx = &ewlfa;
+  lftl_ctx_t*ctx = &smalla;
   void*dst_nvm_addr = nvm.data4;
   uintptr_t size = sizeof(nvm.data4);
   uint8_t src[size];
@@ -958,13 +958,13 @@ void ewlf_rollover_test(){
   //run (erase_cnt_enabled is off during the sweep itself), so only
   //enforce it then -- correctness of the writes/reads themselves is still
   //fully exercised either way via read_and_check.
-  uint32_t prev_sum = ewlf_area_erase_cnt_sum(ctx);
+  uint32_t prev_sum = small_area_erase_cnt_sum(ctx);
   bool saw_new_erase = 0;
   for(unsigned int i=0;i<20;i++){
     stateful_prng_fill(src,size);
     write_func(ctx,dst_nvm_addr,src,size);
     read_and_check(ctx,dst_nvm_addr,src,size);
-    const uint32_t sum = ewlf_area_erase_cnt_sum(ctx);
+    const uint32_t sum = small_area_erase_cnt_sum(ctx);
     if(sum > prev_sum) saw_new_erase = 1;
     prev_sum = sum;
   }
@@ -975,7 +975,7 @@ void multi_nvm_test(){
   DEBUG_PRINTLN(__func__);
   // nvmc/nvmd each use their own, independently registered lftl_nvm_props_t
   // (nvm_props2/nvm_props3), distinct from the shared nvm_props used by
-  // nvma/nvmb/ewlfa/ewlfb. Writing to all three, each forcing a fresh slot
+  // nvma/nvmb/smalla/smallb. Writing to all three, each forcing a fresh slot
   // search (see test_write), exercises the nvm_props linked list
   // (lftl_register_nvm/addr_to_nvm) with three registered NVMs, not just two
   // — the case that actually requires lftl_register_nvm to correctly append
@@ -1029,18 +1029,18 @@ void get_ctx_test(){
   if(lftl_get_ctx_std(nvm.data4) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
   if(lftl_get_ctx_std(&nvm.unmanaged_data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
 
-  //lftl_get_ctx_ewlf only searches EWLF areas
-  if(lftl_get_ctx_ewlf(nvm.data4) != &ewlfa) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx_ewlf(nvm.data5) != &ewlfb) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx_ewlf(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx_ewlf(&nvm.unmanaged_data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
+  //lftl_get_ctx_small only searches small areas
+  if(lftl_get_ctx_small(nvm.data4) != &smalla) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx_small(nvm.data5) != &smallb) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx_small(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx_small(&nvm.unmanaged_data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
 
   //lftl_get_ctx searches every area type
   if(lftl_get_ctx(nvm.data0) != &nvma) throw_exception(ERROR_VERIFICATION_FAIL);
   if(lftl_get_ctx(nvm.data2) != &nvmb) throw_exception(ERROR_VERIFICATION_FAIL);
   if(lftl_get_ctx(nvm.data6) != &nvmc) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx(nvm.data4) != &ewlfa) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx(nvm.data5) != &ewlfb) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx(nvm.data4) != &smalla) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx(nvm.data5) != &smallb) throw_exception(ERROR_VERIFICATION_FAIL);
   //an address not managed by any LFTL area
   if(lftl_get_ctx(&nvm.unmanaged_data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
 }
@@ -1261,7 +1261,7 @@ void empty_registry_test(){
   DEBUG_PRINTLN(__func__);
   lftl_init_lib();
   if(lftl_get_ctx_std(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
-  if(lftl_get_ctx_ewlf(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
+  if(lftl_get_ctx_small(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
   if(lftl_get_ctx(nvm.data0) != LFTL_INVALID_POINTER) throw_exception(ERROR_VERIFICATION_FAIL);
   uint8_t dst[16];
   uint8_t src[16];
@@ -1289,9 +1289,9 @@ void out_of_range_test(){
   //once a write extends it to whole write units
   const uintptr_t write_size = nvma.nvm_props->write_size;
   EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_read(&nvma,buf,((uint8_t*)nvma.area)+write_size,(uintptr_t)0-write_size));
-  EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_read(&ewlfa,buf,((uint8_t*)ewlfa.area)+write_size,(uintptr_t)0-write_size));
+  EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_read(&smalla,buf,((uint8_t*)smalla.area)+write_size,(uintptr_t)0-write_size));
   EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_write(&nvma,((uint8_t*)nvma.area)+1,buf,(uintptr_t)0-1));
-  EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_write(&ewlfa,((uint8_t*)ewlfa.area)+1,buf,(uintptr_t)0-1));
+  EXPECT_ERROR(LFTL_ERROR_LAST_NOT_IN_DATA, lftl_write(&smalla,((uint8_t*)smalla.area)+1,buf,(uintptr_t)0-1));
   //a transaction write outside the area must not touch the tracker: its bit
   //for the write unit at beyond would be in the first guard byte
   volatile uintptr_t tracker_size = LFTL_TRANSACTION_TRACKER_SIZE(&nvma);
@@ -1343,7 +1343,7 @@ void aligned_misuse_test(){
 
   //lftl_format rejects an NVM whose write_size exceeds LFTL_WU_MAX_SIZE.
   //nvmd/nvm_props3 are a dedicated area+nvm_props so this doesn't disturb
-  //the shared nvm_props used by nvma/nvmb/ewlfa/ewlfb. raise_error fires
+  //the shared nvm_props used by nvma/nvmb/smalla/smallb. raise_error fires
   //before any low-level NVM access, so nvm_ref needs no manual update.
   const uint32_t saved_write_size = nvm_props3.write_size;
   nvm_props3.write_size = LFTL_WU_MAX_SIZE+1;
@@ -1365,19 +1365,19 @@ void bad_config_test(){
       bad.transaction_tracker = LFTL_INVALID_POINTER;\
       bad.next = LFTL_INVALID_POINTER;\
     }while(0)
-  //an EWLF record larger than an erase unit (LF-11)
+  //a record of a small area larger than an erase unit (LF-11)
   RESET_BAD_CTX();
   bad.data_size = props.erase_size - 8;
-  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_ewlf(&bad));
-  //a single EWLF record per erase unit: at least 2 must fit, a constraint
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&bad));
+  //a single record of a small area per erase unit: at least 2 must fit, a constraint
   //kept from when a torn record was copied forward within its unit (LFTL-008)
   RESET_BAD_CTX();
   bad.data_size = props.erase_size / 2;
-  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_ewlf(&bad));
-  //an EWLF area of a single erase unit
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&bad));
+  //a small area of a single erase unit
   RESET_BAD_CTX();
   bad.area_size = props.erase_size;
-  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_ewlf(&bad));
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&bad));
   //less than 2 slots
   RESET_BAD_CTX();
   bad.data_size = props.erase_size;
@@ -1409,7 +1409,7 @@ void bad_config_test(){
 //CRC-64/NVME, reflected, all ones in and out, bit by bit: the result of the
 //CRC core of ftl_internal.h, which goes through a table unless the library is
 //built with LFTL_CRC64_BITWISE.
-//An EWLF record's checksum covers its version (little endian) then its data.
+//The checksum of a small area's record covers its version (little endian) then its data.
 static uint64_t test_crc64(uint64_t crc, const uint8_t*buf, uintptr_t len){
   while(len--){
     crc ^= *buf++;
@@ -1417,13 +1417,13 @@ static uint64_t test_crc64(uint64_t crc, const uint8_t*buf, uintptr_t len){
   }
   return crc;
 }
-static uint64_t test_ewlf_checksum(uint32_t version, const uint8_t*data, uintptr_t size){
+static uint64_t test_small_checksum(uint32_t version, const uint8_t*data, uintptr_t size){
   uint8_t v[4];
   for(unsigned int i=0;i<4;i++) v[i] = (uint8_t)(version >> (8*i));
   return ~test_crc64(test_crc64(~(uint64_t)0,v,sizeof(v)),data,size);
 }
 //The content of a record's meta field as written: version, checksum, zeros
-static void test_ewlf_meta(uint8_t*meta, uintptr_t meta_size, uint32_t version, uint64_t checksum){
+static void test_small_meta(uint8_t*meta, uintptr_t meta_size, uint32_t version, uint64_t checksum){
   memset(meta,0,meta_size);
   for(unsigned int i=0;i<4;i++) meta[i] = (uint8_t)(version >> (8*i));
   for(unsigned int i=0;i<8;i++) meta[4+i] = (uint8_t)(checksum >> (8*i));
@@ -1438,13 +1438,13 @@ static uint8_t area_checked_nvm_read(void* dst, const void*const src_nvm_addr, u
   return nvm_read(dst,src_nvm_addr,size);
 }
 
-#define EWLF_CHECK(cond) do{ if(!(cond)){ PRINTF("ERROR: %s, line %d\n",#cond,__LINE__); throw_exception(ERROR_VERIFICATION_FAIL); } }while(0)
+#define SMALL_CHECK(cond) do{ if(!(cond)){ PRINTF("ERROR: %s, line %d\n",#cond,__LINE__); throw_exception(ERROR_VERIFICATION_FAIL); } }while(0)
 
-//--- EWLF areas the tests build themselves, over the scratch pages: an
+//--- Small areas the tests build themselves, over the scratch pages: an
 //unregistered context and its own NVM properties, which a test may give
 //counting or failing callbacks
 #define SCRATCH_UNITS (sizeof(nvm.scratch_pages)/(LFTL_PAGE_SIZE))
-static void scratch_ewlf(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_units, uintptr_t data_size){
+static void scratch_small(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_units, uintptr_t data_size){
   if(n_units > SCRATCH_UNITS) throw_exception(INTERNAL_ERROR_CORRUPT);
   *props = nvm_props;
   props->next = LFTL_INVALID_POINTER;
@@ -1456,14 +1456,14 @@ static void scratch_ewlf(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_
   ctx->data_size = data_size;
   ctx->transaction_tracker = LFTL_INVALID_POINTER;
   ctx->next = LFTL_INVALID_POINTER;
-  ctx->area_type = LFTL_AREA_TYPE_EWLF; //not registered, so set here
+  ctx->area_type = LFTL_AREA_TYPE_SMALL; //not registered, so set here
 }
 //a reset: the next access scans the area again
-static void ewlf_reset(lftl_ctx_t*ctx){
+static void small_reset(lftl_ctx_t*ctx){
   ctx->data = LFTL_INVALID_POINTER;
 }
 
-//The layout of an EWLF area (EWLF.md), computed here from the context alone,
+//The layout of a small area (EWLF.md), computed here from the context alone,
 //independently of the library: data units of records (start marker, data,
 //meta field) from their top down, then 2 log units of pairs (marker, entry,
 //confirm) from their base up, regular then reserved, then certificates
@@ -1480,10 +1480,10 @@ typedef struct {
   unsigned int n_positions;
   unsigned int n_regular;
   unsigned int n_certs;
-} ewlf_layout_t;
-static ewlf_layout_t ewlf_layout(const lftl_ctx_t*ctx){
+} small_layout_t;
+static small_layout_t small_layout(const lftl_ctx_t*ctx){
   const uint32_t write_size = ctx->nvm_props->write_size;
-  ewlf_layout_t l;
+  small_layout_t l;
   l.flag_size = write_size;
   l.meta_size = LFTL_ROUND_UP(12,write_size);
   l.entry_size = LFTL_ROUND_UP(16,write_size);
@@ -1491,30 +1491,30 @@ static ewlf_layout_t ewlf_layout(const lftl_ctx_t*ctx){
   l.data_phy_size = LFTL_ROUND_UP(ctx->data_size,write_size);
   l.record_size = l.flag_size + l.data_phy_size + l.meta_size;
   l.erase_size = ctx->nvm_props->erase_size;
-  l.n_data_units = ctx->area_size / l.erase_size - LFTL_EWLF_LOG_UNITS;
+  l.n_data_units = ctx->area_size / l.erase_size - LFTL_LOG_UNITS;
   l.records_per_unit = l.erase_size / l.record_size;
   if(l.records_per_unit > 256) l.records_per_unit = 256;
-  l.n_certs = ctx->ewlf_certificates ? ctx->ewlf_certificates : LFTL_EWLF_CERTIFICATES;
+  l.n_certs = ctx->log_certificates ? ctx->log_certificates : LFTL_LOG_CERTIFICATES;
   l.n_positions = (l.erase_size - l.n_certs*l.flag_size) / l.pair_size;
-  l.n_regular = l.n_positions - LFTL_EWLF_RESERVED_PAIRS;
+  l.n_regular = l.n_positions - LFTL_LOG_RESERVED_PAIRS;
   return l;
 }
-static uint8_t*ewlf_raw_record(const lftl_ctx_t*ctx, const ewlf_layout_t*l, unsigned int unit, unsigned int pos){
+static uint8_t*small_raw_record(const lftl_ctx_t*ctx, const small_layout_t*l, unsigned int unit, unsigned int pos){
   return (uint8_t*)ctx->area + (unit+1)*l->erase_size - (pos+1)*l->record_size;
 }
-static uint8_t*ewlf_raw_data(const ewlf_layout_t*l, const uint8_t*record){ return (uint8_t*)record + l->flag_size; }
-static uint8_t*ewlf_raw_meta(const ewlf_layout_t*l, const uint8_t*record){ return (uint8_t*)record + l->flag_size + l->data_phy_size; }
-static uint8_t*ewlf_raw_pair(const lftl_ctx_t*ctx, const ewlf_layout_t*l, unsigned int log, unsigned int q){
+static uint8_t*small_raw_data(const small_layout_t*l, const uint8_t*record){ return (uint8_t*)record + l->flag_size; }
+static uint8_t*small_raw_meta(const small_layout_t*l, const uint8_t*record){ return (uint8_t*)record + l->flag_size + l->data_phy_size; }
+static uint8_t*small_raw_pair(const lftl_ctx_t*ctx, const small_layout_t*l, unsigned int log, unsigned int q){
   return (uint8_t*)ctx->area + (l->n_data_units+log)*l->erase_size + q*l->pair_size;
 }
-static uint8_t*ewlf_raw_entry(const ewlf_layout_t*l, const uint8_t*pair){ return (uint8_t*)pair + l->flag_size; }
-static uint8_t*ewlf_raw_confirm(const ewlf_layout_t*l, const uint8_t*pair){ return (uint8_t*)pair + l->flag_size + l->entry_size; }
-__attribute__((unused)) static uint8_t*ewlf_raw_cert(const lftl_ctx_t*ctx, const ewlf_layout_t*l, unsigned int log, unsigned int i){
+static uint8_t*small_raw_entry(const small_layout_t*l, const uint8_t*pair){ return (uint8_t*)pair + l->flag_size; }
+static uint8_t*small_raw_confirm(const small_layout_t*l, const uint8_t*pair){ return (uint8_t*)pair + l->flag_size + l->entry_size; }
+__attribute__((unused)) static uint8_t*small_raw_cert(const lftl_ctx_t*ctx, const small_layout_t*l, unsigned int log, unsigned int i){
   return (uint8_t*)ctx->area + (l->n_data_units+log)*l->erase_size + l->n_positions*l->pair_size + i*l->flag_size;
 }
 //The content of a log entry as written: generation, data unit, position,
 //version, the CRC-64/NVME of those 8 bytes, zeros
-static void test_ewlf_entry(uint8_t*entry, uintptr_t entry_size, uint16_t gen, uint8_t unit, uint8_t pos, uint32_t version){
+static void test_small_entry(uint8_t*entry, uintptr_t entry_size, uint16_t gen, uint8_t unit, uint8_t pos, uint32_t version){
   memset(entry,0,entry_size);
   entry[0] = (uint8_t)gen;
   entry[1] = (uint8_t)(gen >> 8);
@@ -1527,13 +1527,13 @@ static void test_ewlf_entry(uint8_t*entry, uintptr_t entry_size, uint16_t gen, u
 
 //Physical reads through the raw callback: lftl_memread would take an address
 //inside a registered area's logical range for a logical one
-static void ewlf_raw_read(void*dst, const uint8_t*addr, uintptr_t size){
+static void small_raw_read(void*dst, const uint8_t*addr, uintptr_t size){
   const uint8_t status = nvm_read(dst,addr,size);
   if(status) throw_exception(LFTL_ERROR_LOW_LEVEL_READ | status);
 }
-__attribute__((unused)) static bool ewlf_raw_is_all(const uint8_t*addr, uintptr_t size, uint8_t value){
+__attribute__((unused)) static bool small_raw_is_all(const uint8_t*addr, uintptr_t size, uint8_t value){
   uint8_t buf[size];
-  ewlf_raw_read(buf,addr,size);
+  small_raw_read(buf,addr,size);
   for(uintptr_t i=0;i<size;i++) if(value != buf[i]) return false;
   return true;
 }
@@ -1541,16 +1541,16 @@ __attribute__((unused)) static bool ewlf_raw_is_all(const uint8_t*addr, uintptr_
 //How far a hand-built update got: every word an update programs, in order,
 //and the two where the last word programmed is not what was meant
 typedef enum {
-  EWLF_RAW_MARKER,          //the record's start marker
-  EWLF_RAW_DATA,            //and its data
-  EWLF_RAW_META,            //and its meta field: the record is whole, nothing names it
-  EWLF_RAW_PAIR_MARKER,     //and the pair's marker
-  EWLF_RAW_ENTRY_GARBAGE,   //and an entry whose CRC fails
-  EWLF_RAW_ENTRY,           //and the entry
-  EWLF_RAW_CONFIRM_PARTIAL, //and a confirm that is not all zeros
-  EWLF_RAW_CONFIRM,         //and the confirm: the update is whole
-  EWLF_RAW_N_STATES,
-} ewlf_raw_state_t;
+  SMALL_RAW_MARKER,          //the record's start marker
+  SMALL_RAW_DATA,            //and its data
+  SMALL_RAW_META,            //and its meta field: the record is whole, nothing names it
+  SMALL_RAW_PAIR_MARKER,     //and the pair's marker
+  SMALL_RAW_ENTRY_GARBAGE,   //and an entry whose CRC fails
+  SMALL_RAW_ENTRY,           //and the entry
+  SMALL_RAW_CONFIRM_PARTIAL, //and a confirm that is not all zeros
+  SMALL_RAW_CONFIRM,         //and the confirm: the update is whole
+  SMALL_RAW_N_STATES,
+} small_raw_state_t;
 
 //Build by hand the update that follows the current record, as a power cut
 //leaves it: the record at the position after the current one, the pair at
@@ -1558,37 +1558,37 @@ typedef enum {
 //just written or scanned, and has room for both without rollover or switch.
 //Only erased cells are programmed, so this works on real flash too. The data
 //is whole write units.
-static void ewlf_raw_update(const lftl_ctx_t*ctx, const uint8_t*d, ewlf_raw_state_t state, bool wrong_checksum, bool wrong_entry_crc){
-  const ewlf_layout_t l = ewlf_layout(ctx);
-  const lftl_ewlf_state_t*const st = &ctx->ewlf;
+static void small_raw_update(const lftl_ctx_t*ctx, const uint8_t*d, small_raw_state_t state, bool wrong_checksum, bool wrong_entry_crc){
+  const small_layout_t l = small_layout(ctx);
+  const lftl_log_state_t*const st = &ctx->log;
   const unsigned int log = st->live;
   const unsigned int pos = st->d_pos + 1;
   const unsigned int q = st->unit[log].started + 1;
   const uint32_t version = st->version + 1;
   if((pos >= l.records_per_unit) || (q >= l.n_regular) || (ctx->data_size != l.data_phy_size)) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
-  uint8_t*const record = ewlf_raw_record(ctx,&l,st->d_unit,pos);
+  uint8_t*const record = small_raw_record(ctx,&l,st->d_unit,pos);
   uint8_t zeros[l.flag_size];
   memset(zeros,0,l.flag_size);
   uint8_t partial[l.flag_size];
   memset(partial,0,l.flag_size);
   partial[l.flag_size-1] = 0xFF;
   raw_write(record,zeros,l.flag_size);
-  if(EWLF_RAW_MARKER == state) return;
-  raw_write(ewlf_raw_data(&l,record),d,l.data_phy_size);
-  if(EWLF_RAW_DATA == state) return;
+  if(SMALL_RAW_MARKER == state) return;
+  raw_write(small_raw_data(&l,record),d,l.data_phy_size);
+  if(SMALL_RAW_DATA == state) return;
   uint8_t meta[l.meta_size];
-  test_ewlf_meta(meta,l.meta_size,version,test_ewlf_checksum(version,d,ctx->data_size) ^ (wrong_checksum ? 1 : 0));
-  raw_write(ewlf_raw_meta(&l,record),meta,l.meta_size);
-  if(EWLF_RAW_META == state) return;
-  uint8_t*const pair = ewlf_raw_pair(ctx,&l,log,q);
+  test_small_meta(meta,l.meta_size,version,test_small_checksum(version,d,ctx->data_size) ^ (wrong_checksum ? 1 : 0));
+  raw_write(small_raw_meta(&l,record),meta,l.meta_size);
+  if(SMALL_RAW_META == state) return;
+  uint8_t*const pair = small_raw_pair(ctx,&l,log,q);
   raw_write(pair,zeros,l.flag_size);
-  if(EWLF_RAW_PAIR_MARKER == state) return;
+  if(SMALL_RAW_PAIR_MARKER == state) return;
   uint8_t entry[l.entry_size];
-  test_ewlf_entry(entry,l.entry_size,st->unit[log].gen,st->d_unit,pos,version);
-  if(wrong_entry_crc || (EWLF_RAW_ENTRY_GARBAGE == state)) entry[15] ^= 1;
-  raw_write(ewlf_raw_entry(&l,pair),entry,l.entry_size);
-  if((EWLF_RAW_ENTRY_GARBAGE == state) || (EWLF_RAW_ENTRY == state)) return;
-  raw_write(ewlf_raw_confirm(&l,pair),(EWLF_RAW_CONFIRM_PARTIAL == state) ? partial : zeros,l.flag_size);
+  test_small_entry(entry,l.entry_size,st->unit[log].gen,st->d_unit,pos,version);
+  if(wrong_entry_crc || (SMALL_RAW_ENTRY_GARBAGE == state)) entry[15] ^= 1;
+  raw_write(small_raw_entry(&l,pair),entry,l.entry_size);
+  if((SMALL_RAW_ENTRY_GARBAGE == state) || (SMALL_RAW_ENTRY == state)) return;
+  raw_write(small_raw_confirm(&l,pair),(SMALL_RAW_CONFIRM_PARTIAL == state) ? partial : zeros,l.flag_size);
 }
 
 //callbacks that count what an operation programs and erases
@@ -1604,7 +1604,7 @@ static uint8_t counting_nvm_write(void*dst_nvm_addr, const void*const src, uintp
 }
 
 //What the scan makes of an update cut after each of its words (EWLF.md, "the
-//classic failure shapes"), on an EWLF area over the scratch pages, 2 data
+//classic failure shapes"), on a small area over the scratch pages, 2 data
 //units of 4 records:
 //- up to the record's meta field, nothing names the record: the previous
 //  version stands and nothing is pending;
@@ -1617,135 +1617,135 @@ static uint8_t counting_nvm_write(void*dst_nvm_addr, const void*const src, uintp
 //writes are refused and the unproven read returns the version the repair
 //then makes current; the repair is one pair; the boots after it find
 //nothing to do.
-static void ewlf_log_states_test_core(ewlf_raw_state_t state){
+static void small_log_states_test_core(small_raw_state_t state){
   lftl_nvm_props_t props;
-  lftl_ctx_t ewlf;
-  scratch_ewlf(&ewlf,&props,4,0);
+  lftl_ctx_t small;
+  scratch_small(&small,&props,4,0);
   props.erase = counting_nvm_erase;
   props.write = counting_nvm_write;
   const uint32_t write_size = props.write_size;
-  ewlf.data_size = ((props.erase_size/4 - write_size - LFTL_ROUND_UP(12,write_size)) / write_size) * write_size;
-  const ewlf_layout_t l = ewlf_layout(&ewlf);
+  small.data_size = ((props.erase_size/4 - write_size - LFTL_ROUND_UP(12,write_size)) / write_size) * write_size;
+  const small_layout_t l = small_layout(&small);
   if(l.records_per_unit != 4) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
-  uint8_t*const area = (uint8_t*)ewlf.area;
-  const uintptr_t size = ewlf.data_size;
+  uint8_t*const area = (uint8_t*)small.area;
+  const uintptr_t size = small.data_size;
   uint8_t d1[size], d2[size], d3[size], buf[size];
-  lftl_format(&ewlf);
+  lftl_format(&small);
   stateful_prng_fill(d1,size);
-  lftl_write(&ewlf,area,d1,size);
-  const uint32_t version1 = ewlf.ewlf.version;
+  lftl_write(&small,area,d1,size);
+  const uint32_t version1 = small.log.version;
   stateful_prng_fill(d2,size);
-  ewlf_raw_update(&ewlf,d2,state,false,false);
-  const bool new_version = state >= EWLF_RAW_ENTRY;
-  const bool pending = (state >= EWLF_RAW_PAIR_MARKER) && (state < EWLF_RAW_CONFIRM);
+  small_raw_update(&small,d2,state,false,false);
+  const bool new_version = state >= SMALL_RAW_ENTRY;
+  const bool pending = (state >= SMALL_RAW_PAIR_MARKER) && (state < SMALL_RAW_CONFIRM);
   const uint8_t*const expected = new_version ? d2 : d1;
   const uint32_t version = new_version ? (version1 + 1) : version1;
 
-  ewlf_reset(&ewlf);
+  small_reset(&small);
   counted_writes = 0;
   counted_erases = 0;
   lftl_scan_status_t status;
-  lftl_scan_status(&ewlf,&status);
-  EWLF_CHECK(status.pending == (pending ? LFTL_REPAIR_BURY : LFTL_REPAIR_NONE));
-  EWLF_CHECK(!status.stuck);
-  EWLF_CHECK(status.version == version);
-  EWLF_CHECK(status.remaining_cuts == l.n_certs);
+  lftl_scan_status(&small,&status);
+  SMALL_CHECK(status.pending == (pending ? LFTL_REPAIR_BURY : LFTL_REPAIR_NONE));
+  SMALL_CHECK(!status.stuck);
+  SMALL_CHECK(status.version == version);
+  SMALL_CHECK(status.remaining_cuts == l.n_certs);
   if(pending){
-    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_read(&ewlf,buf,area,size));
-    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_write(&ewlf,area,d1,size));
-    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_erase_all(&ewlf));
+    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_read(&small,buf,area,size));
+    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_write(&small,area,d1,size));
+    EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_erase_all(&small));
   }
-  lftl_read_unproven(&ewlf,buf,area,size);
-  EWLF_CHECK(0 == memcmp(buf,expected,size));
-  EWLF_CHECK((0 == counted_writes) && (0 == counted_erases));
-  lftl_complete_scan(&ewlf);
-  EWLF_CHECK(counted_writes == (pending ? 3u : 0u));
-  EWLF_CHECK(0 == counted_erases);
-  read_and_check(&ewlf,area,expected,size);
+  lftl_read_unproven(&small,buf,area,size);
+  SMALL_CHECK(0 == memcmp(buf,expected,size));
+  SMALL_CHECK((0 == counted_writes) && (0 == counted_erases));
+  lftl_complete_scan(&small);
+  SMALL_CHECK(counted_writes == (pending ? 3u : 0u));
+  SMALL_CHECK(0 == counted_erases);
+  read_and_check(&small,area,expected,size);
   //the repair is done once
   for(unsigned int boot=0;boot<2;boot++){
-    ewlf_reset(&ewlf);
+    small_reset(&small);
     counted_writes = 0;
-    lftl_scan_status(&ewlf,&status);
-    EWLF_CHECK(LFTL_REPAIR_NONE == status.pending);
-    EWLF_CHECK(status.version == version);
-    read_and_check(&ewlf,area,expected,size);
-    EWLF_CHECK(0 == counted_writes);
+    lftl_scan_status(&small,&status);
+    SMALL_CHECK(LFTL_REPAIR_NONE == status.pending);
+    SMALL_CHECK(status.version == version);
+    read_and_check(&small,area,expected,size);
+    SMALL_CHECK(0 == counted_writes);
   }
   //and the area takes updates: the torn record's position is stepped over
   stateful_prng_fill(d3,size);
-  lftl_write(&ewlf,area,d3,size);
-  EWLF_CHECK(ewlf.ewlf.version == version + 1);
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d3,size);
+  lftl_write(&small,area,d3,size);
+  SMALL_CHECK(small.log.version == version + 1);
+  small_reset(&small);
+  read_and_check(&small,area,d3,size);
   //the unit is full: the next write erases the other data unit, once
   counted_erases = 0;
-  lftl_write(&ewlf,area,d1,size);
-  EWLF_CHECK(1 == counted_erases);
-  lftl_write(&ewlf,area,d2,size);
-  EWLF_CHECK(1 == counted_erases);
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d2,size);
+  lftl_write(&small,area,d1,size);
+  SMALL_CHECK(1 == counted_erases);
+  lftl_write(&small,area,d2,size);
+  SMALL_CHECK(1 == counted_erases);
+  small_reset(&small);
+  read_and_check(&small,area,d2,size);
 }
-void ewlf_log_states_test(){
+void small_log_states_test(){
   DEBUG_PRINTLN(__func__);
-  for(unsigned int state=0;state<EWLF_RAW_N_STATES;state++) ewlf_log_states_test_core((ewlf_raw_state_t)state);
+  for(unsigned int state=0;state<SMALL_RAW_N_STATES;state++) small_log_states_test_core((small_raw_state_t)state);
   SANITY_CHECK();
 }
 
 //Records and entries are looked for only where the layout puts them (LF-10,
-//LF-12), on an EWLF area over the scratch pages whose read callback flags
+//LF-12), on a small area over the scratch pages whose read callback flags
 //any read outside the area.
-void ewlf_grid_test(){
+void small_grid_test(){
   DEBUG_PRINTLN(__func__);
   lftl_nvm_props_t props;
-  lftl_ctx_t ewlf;
-  scratch_ewlf(&ewlf,&props,4,0);
+  lftl_ctx_t small;
+  scratch_small(&small,&props,4,0);
   props.read = area_checked_nvm_read;
   const uint32_t write_size = props.write_size;
   //the data is 4 pairs long, so a forged pair fits in it whatever the write unit
   const uintptr_t data_size = 4*(2*write_size + LFTL_ROUND_UP(16,write_size));
-  ewlf.data_size = data_size;
-  const ewlf_layout_t l = ewlf_layout(&ewlf);
-  uint8_t*const area = (uint8_t*)ewlf.area;
+  small.data_size = data_size;
+  const small_layout_t l = small_layout(&small);
+  uint8_t*const area = (uint8_t*)small.area;
   checked_area_lo = area;
-  checked_area_hi = area + ewlf.area_size;
+  checked_area_hi = area + small.area_size;
 
   //LF-10: d2's write is cut before its meta field, and its data holds a
   //whole forged pair, marker, entry, confirm, naming d2's own position with
   //the next version and generation: a data unit is never read as log
-  lftl_format(&ewlf);
+  lftl_format(&small);
   uint8_t d1[data_size];
   stateful_prng_fill(d1,data_size);
-  lftl_write(&ewlf,area,d1,data_size);
+  lftl_write(&small,area,d1,data_size);
   uint8_t d2[data_size];
   memset(d2,0xFF,data_size);
   memset(d2,0,l.flag_size);
-  test_ewlf_entry(d2+l.flag_size,l.entry_size,ewlf.ewlf.unit[ewlf.ewlf.live].gen,ewlf.ewlf.d_unit,ewlf.ewlf.d_pos+1,ewlf.ewlf.version+1);
+  test_small_entry(d2+l.flag_size,l.entry_size,small.log.unit[small.log.live].gen,small.log.d_unit,small.log.d_pos+1,small.log.version+1);
   memset(d2+l.flag_size+l.entry_size,0,l.flag_size);
-  ewlf_raw_update(&ewlf,d2,EWLF_RAW_DATA,false,false);
-  ewlf_reset(&ewlf);
+  small_raw_update(&small,d2,SMALL_RAW_DATA,false,false);
+  small_reset(&small);
   lftl_scan_status_t status;
-  lftl_scan_status(&ewlf,&status);
-  EWLF_CHECK(LFTL_REPAIR_NONE == status.pending);
-  read_and_check(&ewlf,area,d1,data_size);
+  lftl_scan_status(&small,&status);
+  SMALL_CHECK(LFTL_REPAIR_NONE == status.pending);
+  read_and_check(&small,area,d1,data_size);
 
   //LF-12: an area without any valid entry, holding a whole pair in log unit
   //1 one write unit off the pair positions, and another in the last bytes of
   //the area: neither is an entry, and the scan never reads past the area
-  raw_erase(area,ewlf.area_size/props.erase_size);
+  raw_erase(area,small.area_size/props.erase_size);
   uint8_t pair[l.pair_size];
   memset(pair,0,l.pair_size);
-  test_ewlf_entry(pair+l.flag_size,l.entry_size,1,l.n_data_units-1,0,1);
-  raw_write(ewlf_raw_pair(&ewlf,&l,1,0)+l.flag_size,pair,l.pair_size);
-  raw_write(area+ewlf.area_size-l.pair_size,pair,l.pair_size);
-  ewlf_reset(&ewlf);
+  test_small_entry(pair+l.flag_size,l.entry_size,1,l.n_data_units-1,0,1);
+  raw_write(small_raw_pair(&small,&l,1,0)+l.flag_size,pair,l.pair_size);
+  raw_write(area+small.area_size-l.pair_size,pair,l.pair_size);
+  small_reset(&small);
   out_of_area_read = 0;
   uint8_t buf[data_size];
-  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read(&ewlf,buf,area,sizeof(buf)));
-  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_complete_scan(&ewlf));
-  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_scan_status(&ewlf,&status));
-  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read_unproven(&ewlf,buf,area,sizeof(buf)));
+  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read(&small,buf,area,sizeof(buf)));
+  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_complete_scan(&small));
+  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_scan_status(&small,&status));
+  EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read_unproven(&small,buf,area,sizeof(buf)));
   if(out_of_area_read) throw_exception(ERROR_VERIFICATION_FAIL);
   SANITY_CHECK();
 }
@@ -1762,7 +1762,7 @@ static uint8_t failing_once_nvm_write(void*dst_nvm_addr, const void*const src, u
   return nvm_write(dst_nvm_addr,src,size);
 }
 
-//Power cuts in EWLF writes (LF-9, ISSUES.md LFTL-002, LFTL-013), on an EWLF
+//Power cuts in writes to small areas (LF-9, ISSUES.md LFTL-002, LFTL-013), on a small
 //area over the scratch pages, 2 data units. nvm_write refuses to program
 //cells that are not erased, like STM32U5-class flash, so a write landing on
 //a partial or complete record raises an error. A rollover erases the unit it
@@ -1772,11 +1772,11 @@ static uint8_t failing_once_nvm_write(void*dst_nvm_addr, const void*const src, u
 //4 KB erase unit, 7 per 8 KB one; on 2 KB units (STM32L5) only one would
 //fit, so the data is shrunk to fit two, the minimum the layout requires and
 //this test assumes.
-void ewlf_tearing_test(){
+void small_tearing_test(){
   DEBUG_PRINTLN(__func__);
   lftl_nvm_props_t props;
-  lftl_ctx_t ewlf;
-  scratch_ewlf(&ewlf,&props,4,0);
+  lftl_ctx_t small;
+  scratch_small(&small,&props,4,0);
   props.erase = failing_once_nvm_erase;
   props.write = failing_once_nvm_write;
   const uint32_t write_size = props.write_size;
@@ -1784,71 +1784,71 @@ void ewlf_tearing_test(){
   const uintptr_t record_size_1000 = overhead + LFTL_ROUND_UP(1000,write_size);
   //whole write units, so that the data of a record is one program call
   const uintptr_t data_size = (props.erase_size / record_size_1000 >= 2) ? LFTL_ROUND_UP(1000,write_size) : props.erase_size/2 - overhead - LFTL_ROUND_UP(16,write_size);
-  ewlf.data_size = data_size;
-  const ewlf_layout_t l = ewlf_layout(&ewlf);
-  uint8_t*const area = (uint8_t*)ewlf.area;
+  small.data_size = data_size;
+  const small_layout_t l = small_layout(&small);
+  uint8_t*const area = (uint8_t*)small.area;
   if(l.records_per_unit < 2) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
   uint8_t d[data_size];
 
   //a write cut while writing data leaves a partial record right below the
   //current one, its start marker programmed: the next write must not program
   //over it
-  lftl_format(&ewlf);
+  lftl_format(&small);
   stateful_prng_fill(d,sizeof(d));
-  lftl_write(&ewlf,area,d,sizeof(d));
-  if(ewlf.ewlf.d_pos + 1u < l.records_per_unit){
-    uint8_t*const torn = ewlf_raw_record(&ewlf,&l,ewlf.ewlf.d_unit,ewlf.ewlf.d_pos+1);
+  lftl_write(&small,area,d,sizeof(d));
+  if(small.log.d_pos + 1u < l.records_per_unit){
+    uint8_t*const torn = small_raw_record(&small,&l,small.log.d_unit,small.log.d_pos+1);
     uint8_t zeros[write_size];
     memset(zeros,0,write_size);
     raw_write(torn,zeros,write_size); //start marker
     uint8_t partial[LFTL_ROUND_UP(100,write_size)];
     stateful_prng_fill(partial,sizeof(partial));
-    raw_write(ewlf_raw_data(&l,torn),partial,sizeof(partial));
+    raw_write(small_raw_data(&l,torn),partial,sizeof(partial));
   }
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d,sizeof(d));
+  small_reset(&small);
+  read_and_check(&small,area,d,sizeof(d));
   stateful_prng_fill(d,sizeof(d));
-  lftl_write(&ewlf,area,d,sizeof(d));
-  read_and_check(&ewlf,area,d,sizeof(d));
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d,sizeof(d));
+  lftl_write(&small,area,d,sizeof(d));
+  read_and_check(&small,area,d,sizeof(d));
+  small_reset(&small);
+  read_and_check(&small,area,d,sizeof(d));
 
   //a wrap from the lowest data unit back to the highest one, cut during the
   //erase of the highest unit, then during the new record after that erase:
   //the reset finds the previous record, and the next write erases the unit
   //again before programming it
-  lftl_format(&ewlf);
+  lftl_format(&small);
   uint8_t d_prev[data_size];
   for(unsigned int i = 1; i < l.n_data_units*l.records_per_unit; i++){ //format wrote the first record
     stateful_prng_fill(d,sizeof(d));
-    lftl_write(&ewlf,area,d,sizeof(d));
+    lftl_write(&small,area,d,sizeof(d));
   }
-  EWLF_CHECK((0 == ewlf.ewlf.d_unit) && (l.records_per_unit - 1 == ewlf.ewlf.d_pos));
+  SMALL_CHECK((0 == small.log.d_unit) && (l.records_per_unit - 1 == small.log.d_pos));
   memcpy(d_prev,d,sizeof(d));
   stateful_prng_fill(d,sizeof(d));
   erase_calls_before_failure = 0;
-  EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_ERASE | 1, lftl_write(&ewlf,area,d,sizeof(d)));
+  EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_ERASE | 1, lftl_write(&small,area,d,sizeof(d)));
   erase_calls_before_failure = -1;
-  EWLF_CHECK(LFTL_INVALID_POINTER == ewlf.data); //a failed flash operation forgets the scan
-  read_and_check(&ewlf,area,d_prev,sizeof(d));
+  SMALL_CHECK(LFTL_INVALID_POINTER == small.data); //a failed flash operation forgets the scan
+  read_and_check(&small,area,d_prev,sizeof(d));
   //the unit erased, the start marker and the data of the new record written,
   //the power cut before its meta field
   write_calls_before_failure = 2;
-  EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&ewlf,area,d,sizeof(d)));
+  EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&small,area,d,sizeof(d)));
   write_calls_before_failure = -1;
-  read_and_check(&ewlf,area,d_prev,sizeof(d));
-  lftl_write(&ewlf,area,d,sizeof(d));
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d,sizeof(d));
-  EWLF_CHECK((l.n_data_units - 1 == ewlf.ewlf.d_unit) && (0 == ewlf.ewlf.d_pos));
+  read_and_check(&small,area,d_prev,sizeof(d));
+  lftl_write(&small,area,d,sizeof(d));
+  small_reset(&small);
+  read_and_check(&small,area,d,sizeof(d));
+  SMALL_CHECK((l.n_data_units - 1 == small.log.d_unit) && (0 == small.log.d_pos));
   if(l.records_per_unit > 1){
     //only the top record of the wrapped-to unit holds anything
-    if(!raw_reads_erased(ewlf_raw_record(&ewlf,&l,l.n_data_units-1,1),l.record_size)) throw_exception(ERROR_VERIFICATION_FAIL);
+    if(!raw_reads_erased(small_raw_record(&small,&l,l.n_data_units-1,1),l.record_size)) throw_exception(ERROR_VERIFICATION_FAIL);
   }
   stateful_prng_fill(d,sizeof(d));
-  lftl_write(&ewlf,area,d,sizeof(d));
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,d,sizeof(d));
+  lftl_write(&small,area,d,sizeof(d));
+  small_reset(&small);
+  read_and_check(&small,area,d,sizeof(d));
 
   //the cut at each of the six programs of an update in turn: the record's
   //start marker, data and meta field, the pair's marker, entry and confirm.
@@ -1856,51 +1856,51 @@ void ewlf_tearing_test(){
   //the entry is whole, the new version stands and the scan has it to make
   //solid first
   for(volatile unsigned int stage=0;stage<6;stage++){
-    lftl_format(&ewlf);
+    lftl_format(&small);
     stateful_prng_fill(d_prev,sizeof(d));
-    lftl_write(&ewlf,area,d_prev,sizeof(d));
+    lftl_write(&small,area,d_prev,sizeof(d));
     stateful_prng_fill(d,sizeof(d));
     write_calls_before_failure = stage;
-    EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&ewlf,area,d,sizeof(d)));
+    EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&small,area,d,sizeof(d)));
     write_calls_before_failure = -1;
     lftl_scan_status_t status;
-    lftl_scan_status(&ewlf,&status);
-    EWLF_CHECK(status.pending == ((stage >= 4) ? LFTL_REPAIR_BURY : LFTL_REPAIR_NONE));
-    lftl_complete_scan(&ewlf);
-    read_and_check(&ewlf,area,(5 == stage) ? d : d_prev,sizeof(d));
+    lftl_scan_status(&small,&status);
+    SMALL_CHECK(status.pending == ((stage >= 4) ? LFTL_REPAIR_BURY : LFTL_REPAIR_NONE));
+    lftl_complete_scan(&small);
+    read_and_check(&small,area,(5 == stage) ? d : d_prev,sizeof(d));
     stateful_prng_fill(d,sizeof(d));
-    lftl_write(&ewlf,area,d,sizeof(d));
-    ewlf_reset(&ewlf);
-    read_and_check(&ewlf,area,d,sizeof(d));
+    lftl_write(&small,area,d,sizeof(d));
+    small_reset(&small);
+    read_and_check(&small,area,d,sizeof(d));
   }
   SANITY_CHECK();
 }
 
-//EWLF areas accept any data size: each record pads the data to whole write
-//units. An EWLF area over the scratch pages whose data ends 1 byte into a
+//Small areas accept any data size: each record pads the data to whole write
+//units. A small area over the scratch pages whose data ends 1 byte into a
 //write unit: write the whole data, then only its last bytes, and read it
 //back after a reset (ISSUES.md LFTL-005).
-void ewlf_unaligned_size_test(){
+void small_unaligned_size_test(){
   DEBUG_PRINTLN(__func__);
   lftl_nvm_props_t props;
-  lftl_ctx_t ewlf;
-  scratch_ewlf(&ewlf,&props,4,8*nvm_props.write_size + 1);
-  uint8_t*const area = (uint8_t*)ewlf.area;
-  const uintptr_t data_size = ewlf.data_size;
+  lftl_ctx_t small;
+  scratch_small(&small,&props,4,8*nvm_props.write_size + 1);
+  uint8_t*const area = (uint8_t*)small.area;
+  const uintptr_t data_size = small.data_size;
   uint8_t expected[data_size];
-  lftl_format(&ewlf);
-  memset(expected,0xFF,data_size); //a formatted EWLF area reads erased
-  read_and_check(&ewlf,area,expected,data_size);
+  lftl_format(&small);
+  memset(expected,0xFF,data_size); //a formatted small area reads erased
+  read_and_check(&small,area,expected,data_size);
   stateful_prng_fill(expected,data_size);
-  lftl_write(&ewlf,area,expected,data_size);
-  read_and_check(&ewlf,area,expected,data_size);
+  lftl_write(&small,area,expected,data_size);
+  read_and_check(&small,area,expected,data_size);
   uint8_t last[2];
   stateful_prng_fill(last,sizeof(last));
-  lftl_write(&ewlf,area+data_size-sizeof(last),last,sizeof(last));
+  lftl_write(&small,area+data_size-sizeof(last),last,sizeof(last));
   memcpy(expected+data_size-sizeof(last),last,sizeof(last));
-  read_and_check(&ewlf,area,expected,data_size);
-  ewlf_reset(&ewlf);
-  read_and_check(&ewlf,area,expected,data_size);
+  read_and_check(&small,area,expected,data_size);
+  small_reset(&small);
+  read_and_check(&small,area,expected,data_size);
   SANITY_CHECK();
 }
 
@@ -2331,8 +2331,8 @@ void transaction_after_reset_test(){
   SANITY_CHECK();
 }
 
-//Meta-data with write units larger than 16 bytes, for a regular and an EWLF
-//area: nvmd's pages, or the scratch pages for the EWLF area, through copies
+//Meta-data with write units larger than 16 bytes, for a regular and a small
+//area: nvmd's pages, or the scratch pages for the small area, through copies
 //of a context and of NVM properties with 32-byte write units. The copies are
 //not registered, so area_type is set here.
 void large_write_unit_test(){
@@ -2340,15 +2340,15 @@ void large_write_unit_test(){
   lftl_nvm_props_t props32 = nvm_props3;
   props32.write_size = 32;
   props32.next = LFTL_INVALID_POINTER;
-  for(unsigned int ewlf=0;ewlf<2;ewlf++){
+  for(unsigned int small=0;small<2;small++){
     lftl_ctx_t ctx32 = nvmd;
     lftl_nvm_props_t scratch_props;
-    if(ewlf){
-      //over the scratch pages: an EWLF area needs 4 erase units
-      scratch_ewlf(&ctx32,&scratch_props,4,64);
+    if(small){
+      //over the scratch pages: a small area needs 4 erase units
+      scratch_small(&ctx32,&scratch_props,4,64);
       scratch_props.write_size = 32;
       //32 certificates of 32 bytes would leave a 2 KB log unit 2 regular pairs
-      ctx32.ewlf_certificates = 8;
+      ctx32.log_certificates = 8;
     } else {
       ctx32.nvm_props = &props32;
       ctx32.data = LFTL_INVALID_POINTER;
@@ -2364,11 +2364,11 @@ void large_write_unit_test(){
     //force a search of the slot or record
     ctx32.data = LFTL_INVALID_POINTER;
     read_and_check(&ctx32,ctx32.area,buf,sizeof(buf));
-    if(ewlf){
+    if(small){
       //a torn update on 32-byte write units: the entry is half a write unit
       stateful_prng_fill(buf,sizeof(buf));
-      ewlf_raw_update(&ctx32,buf,EWLF_RAW_ENTRY,false,false);
-      ewlf_reset(&ctx32);
+      small_raw_update(&ctx32,buf,SMALL_RAW_ENTRY,false,false);
+      small_reset(&ctx32);
       lftl_complete_scan(&ctx32);
       read_and_check(&ctx32,ctx32.area,buf,sizeof(buf));
     }
@@ -2377,20 +2377,20 @@ void large_write_unit_test(){
   SANITY_CHECK();
 }
 
-//An EWLF area with many erase units: every page of the test NVM as one area
+//A small area with many erase units: every page of the test NVM as one area
 //(26 data units of 9 records on the Linux geometry), through three cycles of
 //writes with a reset before every read, power cuts injected at every stage
 //of an update and during a rollover's erase, and the log switches the writes
 //bring. The test checks that every read after a reset returns the last
 //complete write, or the cut one when only its confirm is missing. The
 //registered areas share these pages: they are formatted again at the end.
-void ewlf_many_units_test(){
+void small_many_units_test(){
   DEBUG_PRINTLN(__func__);
   lftl_nvm_props_t props = nvm_props;
   props.erase = failing_once_nvm_erase;
   props.write = failing_once_nvm_write;
   props.next = LFTL_INVALID_POINTER;
-  lftl_ctx_t ewlf = {
+  lftl_ctx_t small = {
     .nvm_props = &props,
     .area = &nvm,
     .area_size = sizeof(nvm),
@@ -2398,36 +2398,36 @@ void ewlf_many_units_test(){
     .data_size = 400,
     .transaction_tracker = LFTL_INVALID_POINTER,
     .next = LFTL_INVALID_POINTER,
-    .area_type = LFTL_AREA_TYPE_EWLF, //not registered, so set here
+    .area_type = LFTL_AREA_TYPE_SMALL, //not registered, so set here
   };
   uint8_t*const area = (uint8_t*)&nvm;
-  const uintptr_t data_size = ewlf.data_size;
-  const ewlf_layout_t l = ewlf_layout(&ewlf);
+  const uintptr_t data_size = small.data_size;
+  const small_layout_t l = small_layout(&small);
   if((l.n_data_units < 8) || (l.records_per_unit < 4)) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
   uint8_t d[data_size];
   uint8_t expected[data_size];
-  lftl_format(&ewlf);
-  memset(expected,0xFF,data_size); //a formatted EWLF area reads erased
-  read_and_check(&ewlf,area,expected,data_size);
+  lftl_format(&small);
+  memset(expected,0xFF,data_size); //a formatted small area reads erased
+  read_and_check(&small,area,expected,data_size);
   const unsigned int n_writes = 3*l.n_data_units*l.records_per_unit;
   unsigned int stage = 0;
   unsigned int switches = 0;
-  unsigned int live = ewlf.ewlf.live;
+  unsigned int live = small.log.live;
   for(unsigned int i=0;i<n_writes;i++){
     stateful_prng_fill(d,data_size);
     //whether this write rolls over: no position is left in the current record's unit
-    lftl_complete_scan(&ewlf);
-    unsigned int started = ewlf.ewlf.d_pos;
+    lftl_complete_scan(&small);
+    unsigned int started = small.log.d_pos;
     for(unsigned int p=started+1;p<l.records_per_unit;p++){
-      if(!raw_reads_erased(ewlf_raw_record(&ewlf,&l,ewlf.ewlf.d_unit,p),l.flag_size)) started = p;
+      if(!raw_reads_erased(small_raw_record(&small,&l,small.log.d_unit,p),l.flag_size)) started = p;
     }
     const bool rollover = started + 1 >= l.records_per_unit;
     //whether it switches log units: its programs are then others
-    const bool log_switch = (unsigned int)(ewlf.ewlf.unit[ewlf.ewlf.live].started + 1) >= l.n_regular;
+    const bool log_switch = (unsigned int)(small.log.unit[small.log.live].started + 1) >= l.n_regular;
     if(rollover && (0 == (i % 5))){
       //the power cut during the erase of the unit the rollover enters
       erase_calls_before_failure = 0;
-      EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_ERASE | 1, lftl_write(&ewlf,area,d,data_size));
+      EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_ERASE | 1, lftl_write(&small,area,d,data_size));
       erase_calls_before_failure = -1;
     } else if((3 == (i % 7)) && !log_switch){
       //the power cut at every program of an update in turn: the record's
@@ -2437,26 +2437,26 @@ void ewlf_many_units_test(){
       write_calls_before_failure = stage;
       if(5 == stage) memcpy(expected,d,data_size);
       stage = (stage + 1) % 6;
-      EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&ewlf,area,d,data_size));
+      EXPECT_ERROR(LFTL_ERROR_LOW_LEVEL_WRITE | 1, lftl_write(&small,area,d,data_size));
       write_calls_before_failure = -1;
     } else {
-      lftl_write(&ewlf,area,d,data_size);
+      lftl_write(&small,area,d,data_size);
       memcpy(expected,d,data_size);
     }
-    ewlf_reset(&ewlf);
-    lftl_complete_scan(&ewlf);
-    read_and_check(&ewlf,area,expected,data_size);
-    if(live != ewlf.ewlf.live){
-      live = ewlf.ewlf.live;
+    small_reset(&small);
+    lftl_complete_scan(&small);
+    read_and_check(&small,area,expected,data_size);
+    if(live != small.log.live){
+      live = small.log.live;
       switches++;
     }
   }
-  EWLF_CHECK(switches >= 2);
+  SMALL_CHECK(switches >= 2);
   //the registered areas live in these pages
   format_func(&nvma);
   format_func(&nvmb);
-  format_func(&ewlfa);
-  format_func(&ewlfb);
+  format_func(&smalla);
+  format_func(&smallb);
   format_func(&nvmc);
   format_func(&nvmd);
   format_func(&largea);
@@ -2608,33 +2608,33 @@ void tearing_sim_self_test(){
 }
 #endif
 
-//The checksum of EWLF records and entries, CRC-64/NVME, against its
+//The checksum of the records and entries of small areas, CRC-64/NVME, against its
 //published check value, then an update the test forges with it, record and
 //pair: taken by the scan; with a record checksum off by one bit the entry
 //names no record and the area has no version; with an entry CRC off by one
-//bit the entry is none and the previous version stands. On an EWLF area over
+//bit the entry is none and the previous version stands. On a small area over
 //the scratch pages.
 void crc64_test(){
   DEBUG_PRINTLN(__func__);
   if(0xAE8B14860A799888ull != ~test_crc64(~(uint64_t)0,(const uint8_t*)"123456789",9)) throw_exception(ERROR_VERIFICATION_FAIL);
   if(0 != ~test_crc64(~(uint64_t)0,(const uint8_t*)"",0)) throw_exception(ERROR_VERIFICATION_FAIL);
   lftl_nvm_props_t props;
-  lftl_ctx_t ewlf;
-  scratch_ewlf(&ewlf,&props,4,64);
-  uint8_t*const area = (uint8_t*)ewlf.area;
+  lftl_ctx_t small;
+  scratch_small(&small,&props,4,64);
+  uint8_t*const area = (uint8_t*)small.area;
   uint8_t d1[64], d2[64], buf[64];
   for(unsigned int wrong=0;wrong<3;wrong++){
-    lftl_format(&ewlf);
+    lftl_format(&small);
     stateful_prng_fill(d1,sizeof(d1));
-    lftl_write(&ewlf,area,d1,sizeof(d1));
+    lftl_write(&small,area,d1,sizeof(d1));
     stateful_prng_fill(d2,sizeof(d2));
-    ewlf_raw_update(&ewlf,d2,EWLF_RAW_CONFIRM,1 == wrong,2 == wrong);
-    ewlf_reset(&ewlf);
+    small_raw_update(&small,d2,SMALL_RAW_CONFIRM,1 == wrong,2 == wrong);
+    small_reset(&small);
     if(1 == wrong){
-      EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read(&ewlf,buf,area,sizeof(buf)));
+      EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read(&small,buf,area,sizeof(buf)));
     } else {
-      lftl_complete_scan(&ewlf);
-      read_and_check(&ewlf,area,wrong ? d1 : d2,sizeof(d2));
+      lftl_complete_scan(&small);
+      read_and_check(&small,area,wrong ? d1 : d2,sizeof(d2));
     }
   }
   SANITY_CHECK();
@@ -2699,11 +2699,11 @@ void v010_compat_test(){
 
 //--- large areas (LARGE.md)
 
-#define LARGE_CHECK(cond) EWLF_CHECK(cond)
+#define LARGE_CHECK(cond) SMALL_CHECK(cond)
 
-//a large area over the scratch pages, as scratch_ewlf builds an EWLF one
+//a large area over the scratch pages, as scratch_small builds a small one
 static void scratch_large(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_units, uintptr_t data_size){
-  scratch_ewlf(ctx,props,n_units,data_size);
+  scratch_small(ctx,props,n_units,data_size);
   ctx->area_type = LFTL_AREA_TYPE_LARGE; //not registered, so set here
 }
 
@@ -2737,11 +2737,11 @@ void large_basic_test(){
   //from a regular area into the large one
   lftl_read(&nvma,large_src,&nvm.a_data,sizeof(nvm.a_data));
   test_write2(&largea,base+page+5,&nvm.a_data,sizeof(nvm.a_data),large_src);
-  //from the large one, across two chunks, into a regular area and an EWLF area
+  //from the large one, across two chunks, into a regular area and a small area
   lftl_read(&largea,large_src,base+page-3,sizeof(nvm.a_data));
   test_write2(&nvma,&nvm.a_data,base+page-3,sizeof(nvm.a_data),large_src);
-  lftl_read(&largea,large_src,base+2*page-100,sizeof(nvm.ewlfa_data));
-  test_write2(&ewlfa,&nvm.ewlfa_data,base+2*page-100,sizeof(nvm.ewlfa_data),large_src);
+  lftl_read(&largea,large_src,base+2*page-100,sizeof(nvm.smalla_data));
+  test_write2(&smalla,&nvm.smalla_data,base+2*page-100,sizeof(nvm.smalla_data),large_src);
   //from one chunk to another of the same area
   lftl_read(&largea,large_src,base+100,50);
   test_write2(&largea,base+2*page+10,base+100,50,large_src);
@@ -2833,11 +2833,11 @@ void large_api_test(){
   scratch_large(&ctx,&props,3+2,0);
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_large(&ctx));
   scratch_large(&ctx,&props,3+2,page+1);
-  ctx.ewlf_certificates = (page / props.write_size) - 1; //no room for 2 regular pairs
+  ctx.log_certificates = (page / props.write_size) - 1; //no room for 2 regular pairs
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_large(&ctx));
   //the calls of the checksum apply to large areas only
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_check_data(&nvma));
-  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_read_unchecked(&ewlfa,buf,ewlfa.area,4));
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_read_unchecked(&smalla,buf,smalla.area,4));
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_repair_checksum(&nvmb));
   //the calls of the scan apply to every type: nothing is pending on a regular area
   nvma.data = LFTL_INVALID_POINTER;
@@ -2848,11 +2848,11 @@ void large_api_test(){
   lftl_read(&nvma,buf2,nvm.data0,sizeof(nvm.data0));
   LARGE_CHECK(0 == memcmp(buf,buf2,sizeof(nvm.data0)));
   //registry
-  LARGE_CHECK(lftl_is_large(&largea) && !lftl_is_ewlf(&largea) && !lftl_is_large(&ewlfa) && !lftl_is_large(&nvma));
+  LARGE_CHECK(lftl_is_large(&largea) && !lftl_is_small(&largea) && !lftl_is_large(&smalla) && !lftl_is_large(&nvma));
   LARGE_CHECK(&largea == lftl_get_ctx(&nvm.data8[1]));
   LARGE_CHECK(&largea == lftl_get_ctx_large(&nvm.data8[1]));
   LARGE_CHECK(LFTL_INVALID_POINTER == lftl_get_ctx_large(&nvm.data0[0]));
-  LARGE_CHECK(LFTL_INVALID_POINTER == lftl_get_ctx_ewlf(&nvm.data8[0]));
+  LARGE_CHECK(LFTL_INVALID_POINTER == lftl_get_ctx_small(&nvm.data8[0]));
   LARGE_CHECK(LFTL_TRANSACTION_TRACKER_SIZE(&largea) == LFTL_TRANSACTION_TRACKER_SIZE_LL(sizeof(nvm.largea_data),LFTL_WU_SIZE) + 2*3);
   //room: 2 chunks in a pool of 3 units
   scratch_large(&ctx,&props,3+2,page+page/2);
@@ -3027,7 +3027,7 @@ void large_checksum_test(){
   lftl_write(&ctx,area,large_expected,size);
   large_check_whole(&ctx);
   //chunk 1 is in the unit filled last
-  raw_erase(area + ctx.ewlf.head*page,1);
+  raw_erase(area + ctx.log.head*page,1);
   memcpy(large_src,large_expected,size);
   memset(large_src+page,0xFF,size-page); //what the area reads now
   //a reset, then any use of the data
@@ -3063,7 +3063,7 @@ void large_checksum_test(){
   ctx.data = LFTL_INVALID_POINTER;
   large_check_whole(&ctx);
   //lost again, then a write of the whole data needs no check and makes the area sound
-  raw_erase(area + ctx.ewlf.head*page,1);
+  raw_erase(area + ctx.log.head*page,1);
   ctx.data = LFTL_INVALID_POINTER;
   stateful_prng_fill(large_expected,size);
   lftl_write(&ctx,area,large_expected,size);
@@ -3071,7 +3071,7 @@ void large_checksum_test(){
   ctx.data = LFTL_INVALID_POINTER;
   LARGE_CHECK(lftl_check_data(&ctx));
   //lost again, then an erase of all of it
-  raw_erase(area + ctx.ewlf.head*page,1);
+  raw_erase(area + ctx.log.head*page,1);
   ctx.data = LFTL_INVALID_POINTER;
   LARGE_CHECK(!lftl_check_data(&ctx));
   lftl_erase_all(&ctx);
@@ -3169,7 +3169,7 @@ static bool is_simulated_tearing(uint32_t err_code){
       || (err_code == (LFTL_ERROR_LOW_LEVEL_READ | SIMULATED_TEARING));
 }
 
-//--- EWLF under weak words without T3, with cuts in a row: the cases the
+//--- Small areas under weak words without T3, with cuts in a row: the cases the
 //argument of EWLF.md rests on, as regression tests.
 
 //The reading of a scripted weak write unit, the same at every read of a
@@ -3246,38 +3246,38 @@ static void weak_script_set(const void*unit, weak_mode_t mode, const uint8_t*val
     memcpy(exception_ctx, __saved_ctx, sizeof(jmp_buf));\
   }while(0)
 
-//An EWLF area over the scratch pages, with NVM properties that count
+//A small area over the scratch pages, with NVM properties that count
 //programs and erases, under the weak word model with scripted readings. An
 //update is 6 program calls: the record's start marker, data and meta field,
 //the pair's marker, entry and confirm. A rollover puts the erase of the data
 //unit first. A log switch replaces the pair by the erase of the other log
 //unit, a certificate, then the pair.
-#define EWLF_CALL_START 0
-#define EWLF_CALL_DATA 1
-#define EWLF_CALL_META 2
-#define EWLF_CALL_MARKER 3
-#define EWLF_CALL_ENTRY 4
-#define EWLF_CALL_CONFIRM 5
-#define EWLF_CALL_SWITCH_ERASE 3
-#define EWLF_CALL_SWITCH_CERT 4
-#define EWLF_CALL_SWITCH_MARKER 5
-#define EWLF_CALL_SWITCH_ENTRY 6
-#define EWLF_CALL_SWITCH_CONFIRM 7
+#define SMALL_CALL_START 0
+#define SMALL_CALL_DATA 1
+#define SMALL_CALL_META 2
+#define SMALL_CALL_MARKER 3
+#define SMALL_CALL_ENTRY 4
+#define SMALL_CALL_CONFIRM 5
+#define SMALL_CALL_SWITCH_ERASE 3
+#define SMALL_CALL_SWITCH_CERT 4
+#define SMALL_CALL_SWITCH_MARKER 5
+#define SMALL_CALL_SWITCH_ENTRY 6
+#define SMALL_CALL_SWITCH_CONFIRM 7
 typedef struct {
   lftl_ctx_t ctx;
   lftl_nvm_props_t props;
-  ewlf_layout_t l;
+  small_layout_t l;
   uint8_t*area;
   bool model_was_on;
-} ewlf_scratch_t;
-static void ewlf_scratch_init(ewlf_scratch_t*s, unsigned int n_units, unsigned int records_per_unit, unsigned int certificates){
-  scratch_ewlf(&s->ctx,&s->props,n_units,0);
+} small_scratch_t;
+static void small_scratch_init(small_scratch_t*s, unsigned int n_units, unsigned int records_per_unit, unsigned int certificates){
+  scratch_small(&s->ctx,&s->props,n_units,0);
   s->props.erase = counting_nvm_erase;
   s->props.write = counting_nvm_write;
-  s->ctx.ewlf_certificates = certificates;
+  s->ctx.log_certificates = certificates;
   const uint32_t write_size = s->props.write_size;
   s->ctx.data_size = ((s->props.erase_size / records_per_unit - write_size - LFTL_ROUND_UP(12,write_size)) / write_size) * write_size;
-  s->l = ewlf_layout(&s->ctx);
+  s->l = small_layout(&s->ctx);
   s->area = (uint8_t*)s->ctx.area;
   if(s->l.records_per_unit != records_per_unit) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
   s->model_was_on = nvm_weak_model;
@@ -3290,7 +3290,7 @@ static void ewlf_scratch_init(ewlf_scratch_t*s, unsigned int n_units, unsigned i
   counted_erases = 0;
   counted_writes = 0;
 }
-static void ewlf_scratch_end(ewlf_scratch_t*s){
+static void small_scratch_end(small_scratch_t*s){
   weak_script_clear();
   nvm_weak_override = 0;
   tearing_sim_weak_clear_range(s->ctx.area,s->ctx.area_size);
@@ -3300,39 +3300,39 @@ static void ewlf_scratch_end(ewlf_scratch_t*s){
 }
 //whether the next write rolls over to the other data unit: its erase is then
 //the first call of the write
-static bool ewlf_scratch_rolls_over(const ewlf_scratch_t*s){
-  const lftl_ewlf_state_t*const st = &s->ctx.ewlf;
+static bool small_scratch_rolls_over(const small_scratch_t*s){
+  const lftl_log_state_t*const st = &s->ctx.log;
   unsigned int started = st->d_pos;
   for(unsigned int p=started+1;p<s->l.records_per_unit;p++){
-    if(!ewlf_raw_is_all(ewlf_raw_record(&s->ctx,&s->l,st->d_unit,p),s->l.flag_size,0xFF)) started = p;
+    if(!small_raw_is_all(small_raw_record(&s->ctx,&s->l,st->d_unit,p),s->l.flag_size,0xFF)) started = p;
   }
   return started + 1 >= s->l.records_per_unit;
 }
-//a write cut at one of its program calls (EWLF_CALL_*), at its last write unit
-static void ewlf_scratch_cut_write(ewlf_scratch_t*s, const uint8_t*d, unsigned int call){
-  if(ewlf_scratch_rolls_over(s)) call++;
+//a write cut at one of its program calls (SMALL_CALL_*), at its last write unit
+static void small_scratch_cut_write(small_scratch_t*s, const uint8_t*d, unsigned int call){
+  if(small_scratch_rolls_over(s)) call++;
   tearing_sim_set_call_target(call,true);
   EXPECT_CUT(lftl_write(&s->ctx,s->area,d,s->ctx.data_size));
   tearing_sim_clear_call_target();
 }
 //a boot: reset, the scan, and what it must find pending
-static void ewlf_scratch_boot(ewlf_scratch_t*s, lftl_repair_t pending, lftl_scan_status_t*status){
+static void small_scratch_boot(small_scratch_t*s, lftl_repair_t pending, lftl_scan_status_t*status){
   tearing_sim_weak_new_boot();
-  ewlf_reset(&s->ctx);
+  small_reset(&s->ctx);
   counted_writes = 0;
   counted_erases = 0;
   lftl_scan_status(&s->ctx,status);
-  EWLF_CHECK((0 == counted_writes) && (0 == counted_erases));
-  EWLF_CHECK(status->pending == pending);
+  SMALL_CHECK((0 == counted_writes) && (0 == counted_erases));
+  SMALL_CHECK(status->pending == pending);
 }
 //the rest of the boot: the repair, then a read that must return `expected`
-static void ewlf_scratch_show(ewlf_scratch_t*s, const uint8_t*expected){
+static void small_scratch_show(small_scratch_t*s, const uint8_t*expected){
   lftl_complete_scan(&s->ctx);
   read_and_check(&s->ctx,s->area,expected,s->ctx.data_size);
 }
 //writes until the live log unit has no regular position left: the next write switches
-static void ewlf_scratch_fill_log(ewlf_scratch_t*s, uint8_t*d){
-  while((unsigned int)(s->ctx.ewlf.unit[s->ctx.ewlf.live].started + 1) < s->l.n_regular){
+static void small_scratch_fill_log(small_scratch_t*s, uint8_t*d){
+  while((unsigned int)(s->ctx.log.unit[s->ctx.log.live].started + 1) < s->l.n_regular){
     stateful_prng_fill(d,s->ctx.data_size);
     lftl_write(&s->ctx,s->area,d,s->ctx.data_size);
   }
@@ -3343,7 +3343,7 @@ static void ewlf_scratch_fill_log(ewlf_scratch_t*s, uint8_t*d){
 //programmed, and at a boot that reads it erased it is not taken back, it is
 //made solid first (EWLF.md: the decision is the newest valid entry, not the
 //newest proven one).
-static void ewlf_weak_confirm_test(ewlf_scratch_t*s){
+static void small_weak_confirm_test(small_scratch_t*s){
   DEBUG_PRINTLN(__func__);
   const uintptr_t size = s->ctx.data_size;
   uint8_t d1[size], d2[size], buf[size];
@@ -3351,27 +3351,27 @@ static void ewlf_weak_confirm_test(ewlf_scratch_t*s){
   lftl_format(&s->ctx);
   stateful_prng_fill(d1,size);
   lftl_write(&s->ctx,s->area,d1,size);
-  const uint8_t*const confirm = ewlf_raw_confirm(&s->l,ewlf_raw_pair(&s->ctx,&s->l,s->ctx.ewlf.live,s->ctx.ewlf.unit[s->ctx.ewlf.live].started+1));
+  const uint8_t*const confirm = small_raw_confirm(&s->l,small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,s->ctx.log.unit[s->ctx.log.live].started+1));
   stateful_prng_fill(d2,size);
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_CONFIRM);
-  EWLF_CHECK(tearing_sim_is_weak(confirm,s->l.flag_size));
+  small_scratch_cut_write(s,d2,SMALL_CALL_CONFIRM);
+  SMALL_CHECK(tearing_sim_is_weak(confirm,s->l.flag_size));
   weak_script_set(confirm,WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d2);
-  EWLF_CHECK(0 == counted_writes);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d2);
+  SMALL_CHECK(0 == counted_writes);
   weak_script_set(confirm,WEAK_ERASED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_BURY,&status);
+  small_scratch_boot(s,LFTL_REPAIR_BURY,&status);
   EXPECT_ERROR(LFTL_ERROR_SCAN_PENDING, lftl_read(&s->ctx,buf,s->area,size));
   lftl_read_unproven(&s->ctx,buf,s->area,size);
-  EWLF_CHECK(0 == memcmp(buf,d2,size));
-  ewlf_scratch_show(s,d2);
-  EWLF_CHECK(3 == counted_writes);
+  SMALL_CHECK(0 == memcmp(buf,d2,size));
+  small_scratch_show(s,d2);
+  SMALL_CHECK(3 == counted_writes);
   //the copy is the top now: whatever the weak confirm reads
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d2);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d2);
   weak_script_set(confirm,WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d2);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d2);
   weak_script_clear();
 }
 
@@ -3380,7 +3380,7 @@ static void ewlf_weak_confirm_test(ewlf_scratch_t*s){
 //below a solid decision and is not elected (no resurrection). Read valid
 //first: the new version is made solid, and is not taken back when the entry
 //reads invalid later (no rollback).
-static void ewlf_weak_entry_test(ewlf_scratch_t*s, bool valid_first){
+static void small_weak_entry_test(small_scratch_t*s, bool valid_first){
   DEBUG_PRINTLN(__func__);
   const uintptr_t size = s->ctx.data_size;
   uint8_t d1[size], d2[size], d3[size];
@@ -3388,27 +3388,27 @@ static void ewlf_weak_entry_test(ewlf_scratch_t*s, bool valid_first){
   lftl_format(&s->ctx);
   stateful_prng_fill(d1,size);
   lftl_write(&s->ctx,s->area,d1,size);
-  const uint8_t*const pair = ewlf_raw_pair(&s->ctx,&s->l,s->ctx.ewlf.live,s->ctx.ewlf.unit[s->ctx.ewlf.live].started+1);
+  const uint8_t*const pair = small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,s->ctx.log.unit[s->ctx.log.live].started+1);
   //the cut is in the last write unit of the entry
-  const uint8_t*const weak = ewlf_raw_entry(&s->l,pair) + s->l.entry_size - s->l.flag_size;
+  const uint8_t*const weak = small_raw_entry(&s->l,pair) + s->l.entry_size - s->l.flag_size;
   stateful_prng_fill(d2,size);
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_ENTRY);
-  EWLF_CHECK(tearing_sim_is_weak(weak,s->l.flag_size));
+  small_scratch_cut_write(s,d2,SMALL_CALL_ENTRY);
+  SMALL_CHECK(tearing_sim_is_weak(weak,s->l.flag_size));
   weak_script_set(weak,valid_first ? WEAK_INTENDED : WEAK_ERASED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_BURY,&status);
+  small_scratch_boot(s,LFTL_REPAIR_BURY,&status);
   const uint8_t*const expected = valid_first ? d2 : d1;
-  ewlf_scratch_show(s,expected);
+  small_scratch_show(s,expected);
   weak_script_set(weak,valid_first ? WEAK_ERASED : WEAK_INTENDED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,expected);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,expected);
   weak_script_set(weak,WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,expected);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,expected);
   stateful_prng_fill(d3,size);
   lftl_write(&s->ctx,s->area,d3,size);
   weak_script_set(weak,WEAK_INTENDED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d3);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d3);
   weak_script_clear();
 }
 
@@ -3418,51 +3418,51 @@ static void ewlf_weak_entry_test(ewlf_scratch_t*s, bool valid_first){
 //shows the last version and reports one cut less; the third attempt is
 //refused before it erases anything, the area still reads, and a format
 //brings it back.
-static void ewlf_stuck_test(ewlf_scratch_t*s){
+static void small_stuck_test(small_scratch_t*s){
   DEBUG_PRINTLN(__func__);
   const uintptr_t size = s->ctx.data_size;
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
-  EWLF_CHECK(2 == s->l.n_certs);
+  SMALL_CHECK(2 == s->l.n_certs);
   lftl_format(&s->ctx);
   memset(d,0xFF,size);
-  ewlf_scratch_fill_log(s,d);
-  const unsigned int live = s->ctx.ewlf.live;
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(2 == status.remaining_cuts);
+  small_scratch_fill_log(s,d);
+  const unsigned int live = s->ctx.log.live;
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(2 == status.remaining_cuts);
   //first attempt: the cut in the certificate, which then reads programmed
   stateful_prng_fill(d2,size);
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_SWITCH_CERT);
-  weak_script_set(ewlf_raw_cert(&s->ctx,&s->l,live,0),WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(1 == status.remaining_cuts);
-  ewlf_scratch_show(s,d);
+  small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_CERT);
+  weak_script_set(small_raw_cert(&s->ctx,&s->l,live,0),WEAK_ZEROS,0);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(1 == status.remaining_cuts);
+  small_scratch_show(s,d);
   //second attempt: the other log unit is erased again, the last certificate
   //returns, the cut is in the carry's marker, which then reads erased
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_SWITCH_MARKER);
-  weak_script_set(ewlf_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ERASED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(0 == status.remaining_cuts);
-  EWLF_CHECK(!status.stuck);
-  ewlf_scratch_show(s,d);
+  small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_MARKER);
+  weak_script_set(small_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ERASED,0);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(0 == status.remaining_cuts);
+  SMALL_CHECK(!status.stuck);
+  small_scratch_show(s,d);
   //third attempt: refused, nothing erased, the record it wrote is all it cost
-  const unsigned int data_erases = ewlf_scratch_rolls_over(s) ? 1 : 0;
+  const unsigned int data_erases = small_scratch_rolls_over(s) ? 1 : 0;
   counted_erases = 0;
   EXPECT_ERROR(LFTL_ERROR_STUCK, lftl_write(&s->ctx,s->area,d2,size));
-  EWLF_CHECK(data_erases == counted_erases);
+  SMALL_CHECK(data_erases == counted_erases);
   lftl_scan_status(&s->ctx,&status);
-  EWLF_CHECK(status.stuck && (0 == status.remaining_cuts) && (LFTL_REPAIR_NONE == status.pending));
+  SMALL_CHECK(status.stuck && (0 == status.remaining_cuts) && (LFTL_REPAIR_NONE == status.pending));
   read_and_check(&s->ctx,s->area,d,size);
   EXPECT_ERROR(LFTL_ERROR_STUCK, lftl_write(&s->ctx,s->area,d2,size));
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(0 == status.remaining_cuts);
-  ewlf_scratch_show(s,d);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(0 == status.remaining_cuts);
+  small_scratch_show(s,d);
   weak_script_clear();
   lftl_format(&s->ctx);
   lftl_write(&s->ctx,s->area,d2,size);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(2 == status.remaining_cuts);
-  ewlf_scratch_show(s,d2);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(2 == status.remaining_cuts);
+  small_scratch_show(s,d2);
 }
 
 //A carry attempt that a boot can see: the cut is in the carry's marker,
@@ -3470,30 +3470,30 @@ static void ewlf_stuck_test(ewlf_scratch_t*s){
 //started position and no valid entry: the scan carries the decision above
 //it, without erasing, and the other unit is the live one afterwards, with
 //all its certificates.
-static void ewlf_carry_test(ewlf_scratch_t*s){
+static void small_carry_test(small_scratch_t*s){
   DEBUG_PRINTLN(__func__);
   const uintptr_t size = s->ctx.data_size;
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
   lftl_format(&s->ctx);
   memset(d,0xFF,size);
-  ewlf_scratch_fill_log(s,d);
-  const unsigned int live = s->ctx.ewlf.live;
+  small_scratch_fill_log(s,d);
+  const unsigned int live = s->ctx.log.live;
   stateful_prng_fill(d2,size);
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_SWITCH_MARKER);
-  weak_script_set(ewlf_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_CARRY,&status);
-  EWLF_CHECK(status.remaining_cuts == s->l.n_positions - 1);
-  ewlf_scratch_show(s,d);
-  EWLF_CHECK((3 == counted_writes) && (0 == counted_erases));
-  EWLF_CHECK(s->ctx.ewlf.live == 1-live);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  EWLF_CHECK(status.remaining_cuts == s->l.n_certs);
-  EWLF_CHECK(s->ctx.ewlf.live == 1-live);
-  ewlf_scratch_show(s,d);
+  small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_MARKER);
+  weak_script_set(small_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ZEROS,0);
+  small_scratch_boot(s,LFTL_REPAIR_CARRY,&status);
+  SMALL_CHECK(status.remaining_cuts == s->l.n_positions - 1);
+  small_scratch_show(s,d);
+  SMALL_CHECK((3 == counted_writes) && (0 == counted_erases));
+  SMALL_CHECK(s->ctx.log.live == 1-live);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  SMALL_CHECK(status.remaining_cuts == s->l.n_certs);
+  SMALL_CHECK(s->ctx.log.live == 1-live);
+  small_scratch_show(s,d);
   lftl_write(&s->ctx,s->area,d2,size);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d2);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d2);
   weak_script_clear();
 }
 
@@ -3504,58 +3504,58 @@ static void ewlf_carry_test(ewlf_scratch_t*s){
 //entry is cut. That weak entry of the next generation reads erased at the
 //next boot: the decision is carried above it. When it reads valid later, it
 //is below the carried decision: the aborted write is not shown.
-static void ewlf_no_resurrection_test(ewlf_scratch_t*s){
+static void small_no_resurrection_test(small_scratch_t*s){
   DEBUG_PRINTLN(__func__);
   const uintptr_t size = s->ctx.data_size;
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
   lftl_format(&s->ctx);
   memset(d,0xFF,size);
-  ewlf_scratch_fill_log(s,d);
-  const unsigned int live = s->ctx.ewlf.live;
-  const uint8_t*const cert0 = ewlf_raw_cert(&s->ctx,&s->l,live,0);
-  const uint8_t*const weak_entry = ewlf_raw_entry(&s->l,ewlf_raw_pair(&s->ctx,&s->l,1-live,0)) + s->l.entry_size - s->l.flag_size;
+  small_scratch_fill_log(s,d);
+  const unsigned int live = s->ctx.log.live;
+  const uint8_t*const cert0 = small_raw_cert(&s->ctx,&s->l,live,0);
+  const uint8_t*const weak_entry = small_raw_entry(&s->l,small_raw_pair(&s->ctx,&s->l,1-live,0)) + s->l.entry_size - s->l.flag_size;
   stateful_prng_fill(d2,size);
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_SWITCH_CERT);
+  small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_CERT);
   weak_script_set(cert0,WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d);
-  const unsigned int data_erases = ewlf_scratch_rolls_over(s) ? 1 : 0;
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d);
+  const unsigned int data_erases = small_scratch_rolls_over(s) ? 1 : 0;
   counted_erases = 0;
-  ewlf_scratch_cut_write(s,d2,EWLF_CALL_SWITCH_ENTRY);
-  EWLF_CHECK(data_erases + 1 == counted_erases); //the other log unit, again: its certificate may not be there tomorrow
-  EWLF_CHECK(tearing_sim_is_weak(weak_entry,s->l.flag_size));
+  small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_ENTRY);
+  SMALL_CHECK(data_erases + 1 == counted_erases); //the other log unit, again: its certificate may not be there tomorrow
+  SMALL_CHECK(tearing_sim_is_weak(weak_entry,s->l.flag_size));
   weak_script_set(cert0,WEAK_ERASED,0);
   weak_script_set(weak_entry,WEAK_ERASED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_CARRY,&status);
-  ewlf_scratch_show(s,d);
-  EWLF_CHECK(0 == counted_erases);
+  small_scratch_boot(s,LFTL_REPAIR_CARRY,&status);
+  small_scratch_show(s,d);
+  SMALL_CHECK(0 == counted_erases);
   weak_script_set(weak_entry,WEAK_INTENDED,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d);
   weak_script_set(cert0,WEAK_ZEROS,0);
-  ewlf_scratch_boot(s,LFTL_REPAIR_NONE,&status);
-  ewlf_scratch_show(s,d);
+  small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
+  small_scratch_show(s,d);
   weak_script_clear();
 }
 
-void ewlf_two_cuts_test(){
+void small_two_cuts_test(){
   DEBUG_PRINTLN(__func__);
-  ewlf_scratch_t s;
+  small_scratch_t s;
   //2 data units of 3 records, the default certificates
-  ewlf_scratch_init(&s,4,3,0);
-  ewlf_weak_confirm_test(&s);
-  ewlf_weak_entry_test(&s,false);
-  ewlf_weak_entry_test(&s,true);
-  ewlf_carry_test(&s);
-  ewlf_no_resurrection_test(&s);
-  ewlf_scratch_end(&s);
+  small_scratch_init(&s,4,3,0);
+  small_weak_confirm_test(&s);
+  small_weak_entry_test(&s,false);
+  small_weak_entry_test(&s,true);
+  small_carry_test(&s);
+  small_no_resurrection_test(&s);
+  small_scratch_end(&s);
   //the same with 2 certificates, where stuck is two cuts away
-  ewlf_scratch_init(&s,4,3,2);
-  ewlf_carry_test(&s);
-  ewlf_no_resurrection_test(&s);
-  ewlf_stuck_test(&s);
-  ewlf_scratch_end(&s);
+  small_scratch_init(&s,4,3,2);
+  small_carry_test(&s);
+  small_no_resurrection_test(&s);
+  small_stuck_test(&s);
+  small_scratch_end(&s);
   SANITY_CHECK();
 }
 
@@ -3572,10 +3572,10 @@ void ewlf_two_cuts_test(){
 //every few writes (the certificates are then far too many to run out), and
 //1 certificate behind the default number of pairs, kept nearly full by uncut
 //writes, where a switch runs out of certificates after one cut.
-static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed){
-  ewlf_scratch_t s;
-  ewlf_scratch_init(&s,4,3,certificates);
-  EWLF_CHECK(s.l.n_regular == n_regular);
+static void small_weak_stress_core(unsigned int certificates, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed){
+  small_scratch_t s;
+  small_scratch_init(&s,4,3,certificates);
+  SMALL_CHECK(s.l.n_regular == n_regular);
   const uintptr_t size = s.ctx.data_size;
   #define STRESS_HISTORY 64
   static uint8_t history[STRESS_HISTORY][LFTL_PAGE_SIZE/3];
@@ -3601,7 +3601,7 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
     }
     if(prefill){
       //uncut writes until the live log unit is nearly full: the switches are what this geometry is for
-      while((unsigned int)(s.ctx.ewlf.unit[s.ctx.ewlf.live].started + 4) < s.l.n_regular){
+      while((unsigned int)(s.ctx.log.unit[s.ctx.log.live].started + 4) < s.l.n_regular){
         seq++;
         uint8_t*const fill = history[seq % STRESS_HISTORY];
         stateful_prng_fill(fill,size);
@@ -3610,7 +3610,7 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
       }
     }
     //a write, cut at a random program with probability 1/2
-    const unsigned int live = s.ctx.ewlf.live;
+    const unsigned int live = s.ctx.log.live;
     seq++;
     uint8_t*const d = history[seq % STRESS_HISTORY];
     stateful_prng_fill(d,size);
@@ -3622,13 +3622,13 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
     tearing_sim_clear_call_target();
     if(0 == outcome){
       last_complete = current = seq;
-      if(live != s.ctx.ewlf.live) n_switches++;
+      if(live != s.ctx.log.live) n_switches++;
     }
     if(2 == outcome){
       //stuck at a write: the area still shows what it showed
       uint8_t buf[size];
       lftl_read(&s.ctx,buf,s.area,size);
-      EWLF_CHECK(0 == memcmp(buf,history[current % STRESS_HISTORY],size));
+      SMALL_CHECK(0 == memcmp(buf,history[current % STRESS_HISTORY],size));
       n_stuck++;
       format = true;
       continue;
@@ -3639,7 +3639,7 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
       const uint32_t b = xs_prng_get();
       tearing_sim_weak_reseed(((uint64_t)seed << 32) | ((uint64_t)it << 8) | boot);
       tearing_sim_weak_new_boot();
-      ewlf_reset(&s.ctx);
+      small_reset(&s.ctx);
       lftl_scan_status_t status;
       lftl_scan_status(&s.ctx,&status);
       uint8_t unproven[size];
@@ -3653,12 +3653,12 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
       uint8_t buf[size];
       if(2 == outcome){
         //stuck at the scan: nothing is shown but by the unproven read
-        EWLF_CHECK(status.stuck || (LFTL_REPAIR_NONE != status.pending));
+        SMALL_CHECK(status.stuck || (LFTL_REPAIR_NONE != status.pending));
         n_stuck++;
         format = true;
       } else {
         lftl_read(&s.ctx,buf,s.area,size);
-        EWLF_CHECK(0 == memcmp(buf,unproven,size));
+        SMALL_CHECK(0 == memcmp(buf,unproven,size));
         shown_data = buf;
       }
       unsigned int shown = 0;
@@ -3691,24 +3691,24 @@ static void ewlf_weak_stress_core(unsigned int certificates, unsigned int n_regu
       seq_at_last_show = seq;
     }
   }
-  PRINTLN("EWLF weak stress, %u certificates, %u regular pairs: %u iterations, %u log switches, %u times stuck",s.l.n_certs,s.l.n_regular,n_iterations,n_switches,n_stuck);
+  PRINTLN("small weak stress, %u certificates, %u regular pairs: %u iterations, %u log switches, %u times stuck",s.l.n_certs,s.l.n_regular,n_iterations,n_switches,n_stuck);
   if(prefill){
-    EWLF_CHECK(n_stuck > 0);
+    SMALL_CHECK(n_stuck > 0);
   } else {
-    EWLF_CHECK(n_switches > n_iterations/16);
+    SMALL_CHECK(n_switches > n_iterations/16);
   }
-  ewlf_scratch_end(&s);
+  small_scratch_end(&s);
 }
-void ewlf_weak_stress_test(){
+void small_weak_stress_test(){
   DEBUG_PRINTLN(__func__);
   //the certificates take what 4 regular and the reserved pairs leave
   const uint32_t write_size = nvm_props.write_size;
   const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(16,write_size);
-  const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_EWLF_RESERVED_PAIRS)*pair_size) / write_size;
-  ewlf_weak_stress_core(many_certificates,4,false,2000,0x57E55);
+  const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
+  small_weak_stress_core(many_certificates,4,false,2000,0x57E55);
   //1 certificate
-  const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_EWLF_RESERVED_PAIRS;
-  ewlf_weak_stress_core(1,default_regular,true,400,0x57E56);
+  const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_LOG_RESERVED_PAIRS;
+  small_weak_stress_core(1,default_regular,true,400,0x57E56);
   SANITY_CHECK();
 }
 #endif
@@ -3726,7 +3726,7 @@ static void large_scratch_init(large_scratch_t*s, unsigned int n_units, uintptr_
   scratch_large(&s->ctx,&s->props,n_units,data_size);
   s->props.erase = counting_nvm_erase;
   s->props.write = counting_nvm_write;
-  s->ctx.ewlf_certificates = certificates;
+  s->ctx.log_certificates = certificates;
   s->area = (uint8_t*)s->ctx.area;
   s->model_was_on = nvm_weak_model;
   nvm_weak_model = 1;
@@ -3770,7 +3770,7 @@ static void large_stress_apply(large_scratch_t*s, const large_op_t*op){
 
 //Random operations cut at random programs or erases, boots with random weak
 //readings and a cut at a random program of the scan's repair, as
-//ewlf_weak_stress_core does for EWLF areas: after every boot the data read
+//small_weak_stress_core does for small areas: after every boot the data read
 //is one of the last operations' results, never older than one already
 //shown, never older than the last operation that completed, and never an
 //operation that was cut and that a boot has since shown an older result
@@ -3790,8 +3790,8 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
   const uintptr_t size = s.ctx.data_size;
   const uintptr_t page = LFTL_PAGE_SIZE;
   const uintptr_t pair_size = 2*s.props.write_size + LFTL_ROUND_UP(2*2+10,s.props.write_size) + LFTL_ROUND_UP(16,s.props.write_size);
-  const unsigned int n_certs = certificates ? certificates : LFTL_EWLF_CERTIFICATES;
-  LARGE_CHECK((page - n_certs*s.props.write_size)/pair_size - LFTL_EWLF_RESERVED_PAIRS == n_regular);
+  const unsigned int n_certs = certificates ? certificates : LFTL_LOG_CERTIFICATES;
+  LARGE_CHECK((page - n_certs*s.props.write_size)/pair_size - LFTL_LOG_RESERVED_PAIRS == n_regular);
   #define H(k) large_history[(k) % LARGE_STRESS_HISTORY]
   unsigned int seq = 0;              //the last operation that changed the data, H(seq)
   unsigned int last_complete = 0;    //the last one that completed
@@ -3814,7 +3814,7 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
     }
     if(prefill){
       //uncut writes until the live log unit is nearly full
-      while((unsigned int)(s.ctx.ewlf.unit[s.ctx.ewlf.live].started + 4) < n_regular){
+      while((unsigned int)(s.ctx.log.unit[s.ctx.log.live].started + 4) < n_regular){
         seq++;
         memcpy(H(seq),H(current),size);
         const uintptr_t off = xs_prng_get() % (size - 8);
@@ -3828,7 +3828,7 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
     large_op_t op;
     const uint32_t r = xs_prng_get();
     op.kind = (0 == (r % 16)) ? 1 : ((r & 2) ? 2 : 0);
-    //with the log nearly full: erases of all the data and small writes, so
+    //with the log nearly full: erases of all the data and writes to small areas, so
     //that the cuts can be aimed at the programs of the commit and its switch
     if(prefill) op.kind = (r & 2) ? 1 : 0;
     op.n = 0;
@@ -3867,14 +3867,14 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
         before_pair += 1 + LFTL_DIV_CEIL(phy,2*LFTL_WU_MAX_SIZE);
       }
     }
-    const unsigned int live = s.ctx.ewlf.live;
+    const unsigned int live = s.ctx.log.live;
     if(0 == ((r >> 6) & 1)) tearing_sim_set_call_target(prefill ? (before_pair + (r >> 7) % 6) : ((r >> 7) % 48),(r >> 13) & 1);
     volatile int outcome;
     MAYBE_CUT(outcome,LFTL_ERROR_STUCK,large_stress_apply(&s,&op));
     tearing_sim_clear_call_target();
     if(0 == outcome){
       last_complete = current = seq;
-      if(live != s.ctx.ewlf.live) n_switches++;
+      if(live != s.ctx.log.live) n_switches++;
     }
     if(1 == outcome) n_cut++;
     if(2 == outcome){
@@ -3959,10 +3959,10 @@ void large_weak_stress_test(){
   const uint32_t write_size = nvm_props.write_size;
   const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(2*2+10,write_size) + LFTL_ROUND_UP(16,write_size);
   //the certificates take what 4 regular and the reserved pairs leave
-  const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_EWLF_RESERVED_PAIRS)*pair_size) / write_size;
+  const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
   large_weak_stress_core(4,many_certificates,4,false,1500,0x1A265);
   //1 certificate, a pool of 5
-  const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_EWLF_RESERVED_PAIRS;
+  const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_LOG_RESERVED_PAIRS;
   large_weak_stress_core(5,1,default_regular,true,300,0x1A266);
   SANITY_CHECK();
 }
@@ -4032,10 +4032,10 @@ void test_and_simulate_tearing(void (*dut)(), unsigned int target_percentage){
     erase_cnt_init();
     erase_cnt_enabled = 1;
     tearing_sim_init(); // ensure any previous tearing sim is stopped at this point
-    //the weak word model applies to the EWLF areas; the regular areas rely on T3
+    //the weak word model applies to the small areas; the regular areas rely on T3
     tearing_sim_weak_scope_clear();
-    tearing_sim_weak_scope_add(ewlfa.area,ewlfa.area_size);
-    tearing_sim_weak_scope_add(ewlfb.area,ewlfb.area_size);
+    tearing_sim_weak_scope_add(smalla.area,smalla.area_size);
+    tearing_sim_weak_scope_add(smallb.area,smallb.area_size);
     tearing_sim_weak_scope_add(largea.area,largea.area_size);
     recovery_depth = 0;
     secondary_call_target = -1;
@@ -4053,13 +4053,13 @@ void test_and_simulate_tearing(void (*dut)(), unsigned int target_percentage){
     lftl_register_area(&nvmd);
     lftl_register_area(&nvma);
     lftl_register_area(&nvmb);
-    lftl_register_area_ewlf(&ewlfa);
-    lftl_register_area_ewlf(&ewlfb);
+    lftl_register_area_small(&smalla);
+    lftl_register_area_small(&smallb);
     lftl_register_area_large(&largea);
     format_func(&nvma);
     format_func(&nvmb);
-    format_func(&ewlfa);
-    format_func(&ewlfb);
+    format_func(&smalla);
+    format_func(&smallb);
     format_func(&nvmc);
     format_func(&nvmd);
     format_func(&largea);
@@ -4368,13 +4368,13 @@ int test_main(int argc, const char*argv[], bool consumed[]){
   #ifdef HAS_TEARING_SIMULATION
   //on by default: a word a cut left weak then reads differently at every
   //boot, all erased included, for ever (T2 of the flash page without T3), in
-  //the EWLF areas, with or without zero overwrite
+  //the small areas, with or without zero overwrite
   (void)weak_words;
   if(!no_weak_words){
     nvm_weak_model = 1;
     nvm_weak_seed = weak_seed;
     n_check_boots = 2; //a word may read differently at the second boot
-    PRINTLN("Weak words in the EWLF and large areas, seed %llu",(unsigned long long)weak_seed);
+    PRINTLN("Weak words in the small and large areas, seed %llu",(unsigned long long)weak_seed);
   }
   #else
   (void)weak_words;
@@ -4428,7 +4428,7 @@ int test_main(int argc, const char*argv[], bool consumed[]){
       case 6: TEAR_COV(100);test_and_simulate_tearing(erase_all_test        ,tear_cov_log[i]);break;
       case 7: TEAR_COV(100);write_nvm_to_nvm_seq(                            tear_cov_log[i]);break;
       case 8: TEAR_COV(100);transaction_nvm_to_nvm_seq(                      tear_cov_log[i]);break;
-      case 9: TEAR_COV( 10);test_and_simulate_tearing(ewlf_basic_test       ,tear_cov_log[i]);break;
+      case 9: TEAR_COV( 10);test_and_simulate_tearing(small_basic_test       ,tear_cov_log[i]);break;
       case 10:TEAR_COV(100);test_and_simulate_tearing(multi_nvm_test        ,tear_cov_log[i]);break;
       case 11:TEAR_COV(100);test_and_simulate_tearing(write_any_test        ,tear_cov_log[i]);break;
       case 12:TEAR_COV(100);test_and_simulate_tearing(get_ctx_test          ,tear_cov_log[i]);break;
@@ -4449,8 +4449,8 @@ int test_main(int argc, const char*argv[], bool consumed[]){
         //collision comparison itself is a single, deterministic in-memory
         //check once reached.
         tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(version_collision_test,0);break;
-      case 22:TEAR_COV( 10);test_and_simulate_tearing(ewlf_packing_test     ,tear_cov_log[i]);break;
-      case 23:TEAR_COV(100);test_and_simulate_tearing(ewlf_rollover_test    ,tear_cov_log[i]);break;
+      case 22:TEAR_COV( 10);test_and_simulate_tearing(small_packing_test     ,tear_cov_log[i]);break;
+      case 23:TEAR_COV(100);test_and_simulate_tearing(small_rollover_test    ,tear_cov_log[i]);break;
       case 24:TEAR_COV(100);test_and_simulate_tearing(torn_checksum2_test   ,tear_cov_log[i]);break;
       case 25:TEAR_COV(100);test_and_simulate_tearing(transaction_after_reset_test,tear_cov_log[i]);break;
       case 26:TEAR_COV(100);test_and_simulate_tearing(large_write_unit_test ,tear_cov_log[i]);break;
@@ -4459,15 +4459,15 @@ int test_main(int argc, const char*argv[], bool consumed[]){
         //Hardcoded 0, ignoring --tear-cov, for the same reason as test 21: an
         //injected read failure during the expected NO_VALID_VERSION scan would
         //produce a different error, and the hand-built states are what matter.
-        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(ewlf_grid_test,0);break;
+        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(small_grid_test,0);break;
       case 29:
         //Hardcoded 0, ignoring --tear-cov: it cuts power at chosen points
         //itself, and an injected failure would change the expected error.
-        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(ewlf_tearing_test,0);break;
-      case 30:TEAR_COV(100);test_and_simulate_tearing(ewlf_unaligned_size_test,tear_cov_log[i]);break;
+        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(small_tearing_test,0);break;
+      case 30:TEAR_COV(100);test_and_simulate_tearing(small_unaligned_size_test,tear_cov_log[i]);break;
       case 31:TEAR_COV(100);test_and_simulate_tearing(memset_whole_area_test,tear_cov_log[i]);break;
       case 32:TEAR_COV(100);test_and_simulate_tearing(torn_erase_version_test,tear_cov_log[i]);break;
-      case 33:TEAR_COV(100);test_and_simulate_tearing(ewlf_log_states_test,tear_cov_log[i]);break;
+      case 33:TEAR_COV(100);test_and_simulate_tearing(small_log_states_test,tear_cov_log[i]);break;
       case 34:
         //Hardcoded 0, ignoring --tear-cov: the test injects its own erase
         //failure, and a tear injected around it would change the expected error.
@@ -4483,7 +4483,7 @@ int test_main(int argc, const char*argv[], bool consumed[]){
       case 36:
         //Hardcoded 0, ignoring --tear-cov: the test cuts power at chosen points
         //itself, and an injected failure would change the expected error.
-        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(ewlf_many_units_test,0);break;
+        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(small_many_units_test,0);break;
       case 37:TEAR_COV(100);test_and_simulate_tearing(v010_compat_test     ,tear_cov_log[i]);break;
       case 38:TEAR_COV( 10);test_and_simulate_tearing(crc64_test           ,tear_cov_log[i]);break;
       case 39:
@@ -4493,7 +4493,7 @@ int test_main(int argc, const char*argv[], bool consumed[]){
         //where there is a simulator
         tear_cov_log[i]=TEAR_COV_NA;
         #ifdef HAS_TEARING_SIMULATION
-        test_and_simulate_tearing((39 == i) ? ewlf_two_cuts_test : ewlf_weak_stress_test,0);
+        test_and_simulate_tearing((39 == i) ? small_two_cuts_test : small_weak_stress_test,0);
         #endif
         break;
       case 41:TEAR_COV(100);test_and_simulate_tearing(large_basic_test      ,tear_cov_log[i]);break;

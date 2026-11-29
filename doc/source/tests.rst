@@ -81,7 +81,7 @@ R1 to R5 of :ref:`flash-required`.
 :ref:`flash-not-relied-on`): the simulator refuses it and every test NVM is declared without
 ``zero_overwrite``, so the scan of a regular area never pins; ``testit`` runs the suite both ways.
 
-The simulator models a *weak word* in the EWLF and large areas, T2 of :ref:`flash-tearing` without T3: the
+The simulator models a *weak word* in the small and large areas, T2 of :ref:`flash-tearing` without T3: the
 write unit a cut lands in reads differently at every boot, as programmed, all erased, all zeros
 or under a random mask, for ever, until a program or an erase makes it solid again; the units of
 the operation the cut never reached stay as they were, and an interrupted erase leaves every
@@ -92,7 +92,7 @@ allows. The model is on in every mode; ``--no-weak-words`` turns it
 off, ``--weak-seed=N`` seeds its readings, which are reproducible from the seed and the cut.
 With it, every cut is followed by two boots, and an area that reads the new state at one boot and
 the old one at a later boot fails the run as a rollback; and when the boots that recover from a cut
-program anything, a pin of a regular area or the repair of an EWLF area, the same cut is run again
+program anything, a pin of a regular area or the repair of a small area, the same cut is run again
 with a second cut at each of those programs, at its first write unit and at its last.
 The cut points of a sweep are the write units the test itself reads, programs or erases, counted
 on a first run without a cut. A sweep starts every cut from the same state, all the areas
@@ -106,7 +106,7 @@ runs the cuts whose number is ``K`` modulo ``N``: it is how ``test/run-suite`` s
 between ``N`` processes. The regular areas keep the older model, a fixed value past the cut,
 since they rely on T3.
 
-The tests of EWLF areas, beyond the sweeps:
+The tests of small areas, beyond the sweeps:
 
 - test 33 builds by hand, with programs of erased units only, an update cut after each of the
   words it programs, and checks what the scan makes of each: nothing written by the scan, the
@@ -129,7 +129,7 @@ fails the run as an error:
 
 - test 41 writes it in every shape, cut at every write unit it reads, programs or erases: within
   a chunk, across two chunks, the end of the last one, the whole data, every chunk but not the
-  whole data, from and into a regular and an EWLF area, from one chunk to another of the area,
+  whole data, from and into a regular and a small area, from one chunk to another of the area,
   and an erase of all of it;
 - test 42 does the same with transactions: two chunks with an untouched one between them, an
   abort, every chunk in one transaction, one that touches nothing;
@@ -156,26 +156,26 @@ fails the run as an error:
   never older than the last one that completed, never one that was cut once older data was
   shown; it always matches its checksum, and the scan programs nothing.
 
-Tests 35, 39, 40 and 45 need the simulator and are empty on a board. ``test/ewlf-only <toolchain
-file> [preset]`` builds and runs the tests that involve EWLF or large areas only, on the three
-flash models, then test 37 and the sanitizer tests of EWLF and large areas; ``on/linux-u5`` is the
+Tests 35, 39, 40 and 45 need the simulator and are empty on a board. ``test/small-large-only <toolchain
+file> [preset]`` builds and runs the tests that involve small or large areas only, on the three
+flash models, then test 37 and the sanitizer tests of small and large areas; ``on/linux-u5`` is the
 Linux build with the geometry of the STM32U5, 8 KB erase units and 16-byte write units.
 
-The design of EWLF and large areas is checked apart from its implementation, by an exhaustive
-model checker in ``test/ewlf-model``: :ref:`design-ewlf-checked` and
+The design of small and large areas is checked apart from its implementation, by an exhaustive
+model checker in ``test/log-model``: :ref:`design-small-checked` and
 :ref:`design-large-checked`. For instance:
 
 .. code-block:: bash
 
-  cd test/ewlf-model
-  python3 ewlf_model.py --protocol v4 --cuts 3 --boots 6 --geometry 2,2,2,2,2,2 --strict --ignore stuck
+  cd test/log-model
+  python3 log_model.py --protocol v4 --cuts 3 --boots 6 --geometry 2,2,2,2,2,2 --strict --ignore stuck
   python3 chunked_model.py --protocol c2p --geometry 2,4,1 --warmup w01,w0,w0,w0,w0 --ignore stuck --cuts 2 --boots 4 --strict
 
 Compatibility with v0.1.0
 --------------------------
 
-The on-flash format of regular areas has not changed since lean-ftl v0.1.0 (EWLF areas came
-later, and their format changed in v0.3.0 and again in v0.4.0: an EWLF area written by an earlier
+The on-flash format of regular areas has not changed since lean-ftl v0.1.0 (small areas came
+later, and their format changed in v0.3.0 and again in v0.4.0: a small area written by an earlier
 version must be formatted again; large areas are new in v0.5.0).
 Test 37 (``v010_compat_test``) checks it on every build: it rebuilds, in one of the test
 areas, images that v0.1.0 formatted and wrote (``liblean-ftl-test/source/v010_images.h``), reads

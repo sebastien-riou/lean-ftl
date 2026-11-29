@@ -21,8 +21,8 @@
 
 #define DATA_SIZE (4*LFTL_WU_SIZE)
 
-//Use a huge size for EWLF data to reduce the number of tests
-#define EWLF_DATA_SIZE (LFTL_PAGE_SIZE / 3)
+//Use a huge size for the data of the small areas to reduce the number of tests
+#define SMALL_DATA_SIZE (LFTL_PAGE_SIZE / 3)
 
 //A large area of 3 chunks, the last one in part
 #define LARGE_DATA_SIZE (2*LFTL_PAGE_SIZE + LFTL_PAGE_SIZE/2)
@@ -43,13 +43,13 @@ typedef struct data_flash_struct {
     ,LFTL_WEAR_LEVELING_FACTOR(2)
   )
 
-  LFTL_AREA_EWLF(ewlfa,
-    uint64_t data4[SIZE64(EWLF_DATA_SIZE)];
+  LFTL_AREA_SMALL(smalla,
+    uint64_t data4[SIZE64(SMALL_DATA_SIZE)];
     ,LFTL_WEAR_LEVELING_FACTOR(5)
   )
 
-  LFTL_AREA_EWLF(ewlfb,
-    uint64_t data5[SIZE64(EWLF_DATA_SIZE)];
+  LFTL_AREA_SMALL(smallb,
+    uint64_t data5[SIZE64(SMALL_DATA_SIZE)];
     ,LFTL_WEAR_LEVELING_FACTOR(10)
   )
 
@@ -71,7 +71,7 @@ typedef struct data_flash_struct {
     ,LARGE_POOL_PAGES
   )
 
-  //Pages for the tests that build their own EWLF or large area: 2 log
+  //Pages for the tests that build their own small or large area: 2 log
   //units, and up to 8 data or pool units
   flash_sw_page_t scratch_pages[10];
 

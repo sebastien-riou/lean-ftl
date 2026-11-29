@@ -33,8 +33,8 @@ value matches the hardware is not checkable (R8).
 ``write_size`` is the write unit of the whole area: a power of two, dividing ``erase_size``, at
 most :c:macro:`LFTL_WU_MAX_SIZE` (128 bytes). The data of a regular area is whole write units. On
 flash with ECC, ``write_size`` is at least the ECC codeword, so that each meta-data item of a
-regular area, and each marker, confirm and certificate of an EWLF area, is one codeword; the meta
-field of an EWLF record and the entry of a log pair may span several, and are validated as a
+regular area, and each marker, confirm and certificate of a small area, is one codeword; the meta
+field of a record of a small area and the entry of a log pair may span several, and are validated as a
 whole. Enforced by registration (:c:macro:`LFTL_ERROR_BAD_CONFIG`,
 :c:macro:`LFTL_ERROR_WU_SIZE_TOO_LARGE`), except the ECC part.
 
@@ -47,7 +47,7 @@ not overlap the destination (:c:type:`nvm_write_t`).
 
 Erased means that nothing programmed the unit since its erase, whatever it reads. A unit that
 another tool programmed with all ``0xFF`` reads erased but is not: on a NUCLEO-U5A5ZJ-Q it
-refused every later program but all zeros, and the next update of an EWLF area failed with
+refused every later program but all zeros, and the next update of a small area failed with
 :c:macro:`LFTL_ERROR_LOW_LEVEL_WRITE`. So nothing but *lean-ftl* programs inside an area, and
 anything that writes an image of one back (the restore of a snapshot, the production programming
 of a pre-built image, a firmware update that copies pages) erases its pages first, then programs
@@ -65,7 +65,7 @@ callback should (the STM32 callbacks of the lean-bsp BSPs check the flash's erro
 operation, clearing them before it so that a refused one cannot poison the next, and read back
 what they programmed).
 
-**R6. EWLF and large areas only: erased bytes read 0xFF.**
+**R6. Small and large areas only: erased bytes read 0xFF.**
 Free positions, of records and of log pairs, free certificates, the erased-data checksum of
 :c:func:`lftl_erase_all` and, in a large area, a chunk never written are recognised by that
 value. Regular areas do not need it (N1).
@@ -75,7 +75,7 @@ The write unit is at least the ECC codeword (R2). A double-bit error raises an N
 and STM32U5: the handler clears the flag and returns, so that the read completes and *lean-ftl*
 rejects the content; a handler that loops or resets hangs the device at every boot. On the STM32U5
 a pending single-bit correction flag masks the next NMI and must be cleared promptly. See T5.
-For an EWLF or a large area the read callback must also leave, in the write unit that faulted, a
+For a small or a large area the read callback must also leave, in the write unit that faulted, a
 value that is neither all ``0xFF`` nor all ``0x00``: the unit then counts as started and proves
 nothing.
 
@@ -84,14 +84,14 @@ nothing.
 from the NVM. Registration checks that they are consistent with each other, not that they are
 true.
 
-**R9. EWLF and large areas only: a refused program is reported as such.**
+**R9. Small and large areas only: a refused program is reported as such.**
 A write unit a power cut left weak can read erased and still be refused by a flash that checks
 before it programs (PROGERR on the STM32L5 and STM32U5). The write callback then stops and
 returns :c:macro:`LFTL_NVM_STATUS_REFUSED`, having programmed nothing at or above the refused
 unit: the units of the call below it may be programmed (R10), as a power cut at the refused unit
 would have left them, and the area steps over the position that holds it. Any other failure is
 fatal, as everywhere. A flash that does not check programs over the weak word, which for the
-words of zeros an EWLF area writes there is harmless.
+words of zeros a small area writes there is harmless.
 
 **R10. The write units of one call are programmed one at a time, in ascending order.**
 When :c:type:`nvm_write_t` is asked for several write units, it programs them from the lowest
@@ -117,7 +117,7 @@ back, so an erased slot never passes as valid whatever its erased value. Two pla
 ``0xFF`` and are safe with any other value: a version word reading ``0xFFFFFFFF`` is skipped as
 "no version" (a shortcut, the checksum would reject it anyway), and the scan sets a torn slot aside only
 when its last meta-data word reads all ``0xFF`` (otherwise the slot is kept, the safe
-side). EWLF and large areas do need ``0xFF`` (R6).
+side). Small and large areas do need ``0xFF`` (R6).
 
 **N2. Bit- or byte-granular programming.**
 Whole write units only, up to 128 bytes. A flash that programs 16 bytes at a time is as good as
@@ -134,11 +134,11 @@ cut can leave weak, programming its write unit to zeros so that no later boot de
 about it. It never re-programs a unit that already reads all zeros: the STM32L5 and STM32U5 refuse
 that program with PROGERR and program nothing, measured on both. Left false, the value of a zeroed
 initializer, *lean-ftl* never programs a unit that is not erased, and the scan of a regular area
-writes nothing. EWLF areas do not use ``zero_overwrite``: they only program write units that read
+writes nothing. Small areas do not use ``zero_overwrite``: they only program write units that read
 erased, their scan writes nothing, and the repair it may leave to do programs erased units only
-(:ref:`design-ewlf-scan`). They rely on one thing about zeros that is an inference, not a
+(:ref:`design-small-scan`). They rely on one thing about zeros that is an inference, not a
 measurement: a program of all zeros that returns over a partially programmed unit, one that read
-erased, leaves solid zeros (:ref:`design-ewlf-checked`).
+erased, leaves solid zeros (:ref:`design-small-checked`).
 
 **N4. Advanced features and figures.**
 Read-while-write, suspend and resume, hardware verify, CRC or all-one checks, program and erase
@@ -173,7 +173,7 @@ fully programmed at one boot may read all erased at a later one.
 If the data written has at least 16 programmed bits (a Hamming weight of 16 or more in programmed
 cells) and the weak unit once read correctly, it may later read incorrectly but never all erased.
 Regular areas rely on it for one case, their ``checksum2`` read complete at one boot and erased
-at a later one (:ref:`design-residual`); EWLF areas do not rely on it at all. Three consequences
+at a later one (:ref:`design-residual`); small areas do not rely on it at all. Three consequences
 for regular areas. A 32-bit checksum alone does not guarantee the weight (about 16 programmed bits
 on average, often fewer). The zero padding that fills an 8- or 16-byte meta-data item supplies it
 on the STM32L5 and STM32U5; 2-byte write units (the Linux test geometry) do not get it.
@@ -186,13 +186,13 @@ side. Charge loss moves them further toward erased, but programming other words 
 unit (program disturb) and repeated reads (read disturb) push them back, so a unit that read all
 erased at one boot may show programmed bits at a later one, especially once words are programmed
 around them. *lean-ftl* therefore never trusts a unit because it reads erased: a regular area
-erases the next slot before every write, and an EWLF rollover erases the unit it enters right
+erases the next slot before every write, and a rollover of a small area erases the unit it enters right
 before its first record is programmed, whatever that unit reads, and never on the strength of a
-flag written earlier. A log unit of an EWLF area is written only in the session that erased it,
+flag written earlier. A log unit of a small area is written only in the session that erased it,
 or under a certificate that session left in the other log unit; a pool unit of a large area is
-erased when the head enters it, whatever it reads. EWLF and large areas assume one thing that
+erased when the head enters it, whatever it reads. Small and large areas assume one thing that
 T4 does not say: an interrupted erase of cells that were already erased leaves them erased. It
-held in 40 interrupted erases out of 40 on one STM32U5A5 (:ref:`design-ewlf-checked`).
+held in 40 interrupted erases out of 40 on one STM32U5A5 (:ref:`design-small-checked`).
 
 **T5. Flash with ECC.**
 A weak unit may fault (NMI) instead of returning a value (R7). An erased line with two flipped

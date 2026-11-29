@@ -14,7 +14,7 @@ const char* lftl_build_type(){
 
 void lftl_init_lib(){
   first_area = LFTL_INVALID_POINTER;
-  first_area_ewlf = LFTL_INVALID_POINTER;
+  first_area_small = LFTL_INVALID_POINTER;
   first_area_large = LFTL_INVALID_POINTER;
   first_nvm = LFTL_INVALID_POINTER;
 }
@@ -37,10 +37,10 @@ void lftl_register_area(lftl_ctx_t*ctx){
   lftl_register_area_core(ctx, &first_area);
 }
 
-void lftl_register_area_ewlf(lftl_ctx_t*ctx){
-  ctx->area_type = LFTL_AREA_TYPE_EWLF;
+void lftl_register_area_small(lftl_ctx_t*ctx){
+  ctx->area_type = LFTL_AREA_TYPE_SMALL;
   check_config(ctx);
-  lftl_register_area_core(ctx, &first_area_ewlf);
+  lftl_register_area_core(ctx, &first_area_small);
 }
 
 void lftl_register_area_large(lftl_ctx_t*ctx){
@@ -52,8 +52,8 @@ void lftl_register_area_large(lftl_ctx_t*ctx){
 void lftl_format(lftl_ctx_t*ctx){
   DEBUG_PRINTLN("lftl_format entry");
   if(ctx->nvm_props->write_size>LFTL_WU_MAX_SIZE) raise_error(ctx,LFTL_ERROR_WU_SIZE_TOO_LARGE);
-  if(lftl_is_ewlf(ctx)){
-    format_ewlf(ctx);
+  if(lftl_is_small(ctx)){
+    format_small(ctx);
   } else if(lftl_is_large(ctx)){
     format_large(ctx);
   } else {
@@ -68,8 +68,8 @@ lftl_ctx_t*lftl_get_ctx_std(const void*const addr){
   return addr_to_area_std(addr);
 }
 
-lftl_ctx_t*lftl_get_ctx_ewlf(const void*const addr){
-  return addr_to_area_ewlf(addr);
+lftl_ctx_t*lftl_get_ctx_small(const void*const addr){
+  return addr_to_area_small(addr);
 }
 
 lftl_ctx_t*lftl_get_ctx_large(const void*const addr){
@@ -79,13 +79,13 @@ lftl_ctx_t*lftl_get_ctx_large(const void*const addr){
 lftl_ctx_t*lftl_get_ctx(const void*const addr){
   lftl_ctx_t*ctx = lftl_get_ctx_std(addr);
   if(LFTL_INVALID_POINTER != ctx) return ctx;
-  ctx = lftl_get_ctx_ewlf(addr);
+  ctx = lftl_get_ctx_small(addr);
   if(LFTL_INVALID_POINTER != ctx) return ctx;
   return lftl_get_ctx_large(addr);
 }
 
-bool lftl_is_ewlf(const lftl_ctx_t*const ctx){
-  return ctx->area_type == LFTL_AREA_TYPE_EWLF;
+bool lftl_is_small(const lftl_ctx_t*const ctx){
+  return ctx->area_type == LFTL_AREA_TYPE_SMALL;
 }
 
 bool lftl_is_large(const lftl_ctx_t*const ctx){
@@ -93,7 +93,7 @@ bool lftl_is_large(const lftl_ctx_t*const ctx){
 }
 
 void lftl_scan_status(lftl_ctx_t*ctx, lftl_scan_status_t*status){
-  if(!lftl_is_ewlf(ctx) && !lftl_is_large(ctx)){
+  if(!lftl_is_small(ctx) && !lftl_is_large(ctx)){
     //no log: nothing is ever pending, the area is never stuck
     if(LFTL_INVALID_POINTER == ctx->data) find_current_slot(ctx);
     status->version = get_slot_version(ctx,get_current_slot_index(ctx));
@@ -102,19 +102,19 @@ void lftl_scan_status(lftl_ctx_t*ctx, lftl_scan_status_t*status){
     status->stuck = 0;
     return;
   }
-  if(LFTL_INVALID_POINTER == ctx->data) ewlf_scan(ctx);
-  status->version = ctx->ewlf.version;
-  status->remaining_cuts = ewlf_remaining_cuts(ctx);
-  status->pending = (EWLF_PENDING_POINTER == ctx->data) ? ctx->ewlf.pending : LFTL_REPAIR_NONE;
-  status->stuck = 0 != ctx->ewlf.stuck;
+  if(LFTL_INVALID_POINTER == ctx->data) log_scan(ctx);
+  status->version = ctx->log.version;
+  status->remaining_cuts = log_remaining_cuts(ctx);
+  status->pending = (LOG_PENDING_POINTER == ctx->data) ? ctx->log.pending : LFTL_REPAIR_NONE;
+  status->stuck = 0 != ctx->log.stuck;
 }
 
 void lftl_complete_scan(lftl_ctx_t*ctx){
-  if(!lftl_is_ewlf(ctx) && !lftl_is_large(ctx)){
+  if(!lftl_is_small(ctx) && !lftl_is_large(ctx)){
     if(LFTL_INVALID_POINTER == ctx->data) find_current_slot(ctx);
     return;
   }
-  ewlf_complete(ctx);
+  log_complete(ctx);
 }
 
 void lftl_read_unproven(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_addr, uintptr_t size){
@@ -126,16 +126,16 @@ void lftl_read_unproven(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_addr,
     large_read_data(ctx,dst,(uintptr_t)src_nvm_addr - (uintptr_t)ctx->area,size);
     return;
   }
-  if(!lftl_is_ewlf(ctx)){
+  if(!lftl_is_small(ctx)){
     lftl_read(ctx,dst,src_nvm_addr,size);
     return;
   }
   if(0==size) return;
   check_in_data(ctx, src_nvm_addr, size);
-  if(LFTL_INVALID_POINTER == ctx->data) ewlf_scan(ctx);
+  if(LFTL_INVALID_POINTER == ctx->data) log_scan(ctx);
   const uint8_t*base = (const uint8_t*)ctx->data;
   //a repair is pending: the record the scan chose, the one the repair makes current
-  if(EWLF_PENDING_POINTER == ctx->data) base = ewlf_record_data(ctx,ewlf_record_addr(ctx,ctx->ewlf.d_unit,ctx->ewlf.d_pos));
+  if(LOG_PENDING_POINTER == ctx->data) base = small_record_data(ctx,small_record_addr(ctx,ctx->log.d_unit,ctx->log.d_pos));
   const uintptr_t offset = (uintptr_t)src_nvm_addr - (uintptr_t)ctx->area;
   nvm_read(ctx,ctx->nvm_props,dst,base + offset,size);
 }
@@ -160,8 +160,8 @@ void lftl_repair_checksum(lftl_ctx_t*ctx){
 }
 
 void lftl_erase_all(lftl_ctx_t*ctx){
-  if(lftl_is_ewlf(ctx)){
-    erase_ewlf(ctx);
+  if(lftl_is_small(ctx)){
+    erase_small(ctx);
   } else if(lftl_is_large(ctx)){
     large_update(ctx,ctx->area,LFTL_INVALID_POINTER,0,false);
   } else {
@@ -171,8 +171,8 @@ void lftl_erase_all(lftl_ctx_t*ctx){
 
 void lftl_basic_write(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size){
   if(0==size) return;
-  if(lftl_is_ewlf(dst_ctx)){
-    write_ewlf(dst_ctx,dst_nvm_addr,src,size);
+  if(lftl_is_small(dst_ctx)){
+    write_small(dst_ctx,dst_nvm_addr,src,size);
   } else if(lftl_is_large(dst_ctx)){
     large_update(dst_ctx,dst_nvm_addr,src,size,true);
   } else {
@@ -185,7 +185,7 @@ void lftl_read(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_addr, uintptr_
   if(0==size) return;
   if(lftl_is_large(ctx)){
     check_in_data(ctx, src_nvm_addr, size);
-    ewlf_require_ready(ctx);
+    log_require_ready(ctx);
     large_require_sound(ctx);
     large_read_data(ctx,dst,(uintptr_t)src_nvm_addr - (uintptr_t)ctx->area,size);
     return;
@@ -196,7 +196,7 @@ void lftl_read(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_addr, uintptr_
 }
 
 void lftl_transaction_start(lftl_ctx_t*dst_ctx, void *const transaction_tracker){
-  if(lftl_is_ewlf(dst_ctx)) raise_error(dst_ctx,LFTL_ERROR_EWLF_TRANSACTION_UNSUPPORTED);
+  if(lftl_is_small(dst_ctx)) raise_error(dst_ctx,LFTL_ERROR_SMALL_TRANSACTION_UNSUPPORTED);
   if(lftl_is_large(dst_ctx)){
     large_txn_start(dst_ctx,transaction_tracker);
     return;
@@ -323,7 +323,7 @@ void lftl_transaction_read(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_ad
   if(0==size) return;
   check_in_data(ctx, src_nvm_addr, size);
   if(lftl_is_large(ctx)){
-    ewlf_require_ready(ctx);
+    log_require_ready(ctx);
     large_txn_read(ctx,dst,(uintptr_t)src_nvm_addr - (uintptr_t)ctx->area,size);
     return;
   }
@@ -359,8 +359,8 @@ void lftl_transaction_read(lftl_ctx_t*ctx, void*dst, const void*const src_nvm_ad
 
 void lftl_write(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size){
   if(0==size) return;
-  if(lftl_is_ewlf(dst_ctx)){
-    write_ewlf(dst_ctx, dst_nvm_addr, src, size);
+  if(lftl_is_small(dst_ctx)){
+    write_small(dst_ctx, dst_nvm_addr, src, size);
   }else{
     if(dst_ctx->transaction_tracker == LFTL_INVALID_POINTER){
       lftl_basic_write(dst_ctx, dst_nvm_addr, src, size);

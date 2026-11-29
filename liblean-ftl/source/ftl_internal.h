@@ -48,7 +48,7 @@ static void raise_nvm_error(lftl_nvm_props_t*ctx, uint32_t err_code){
  * Aborts the area's transaction, if any, before calling ::raise_nvm_error:
  * after an error the transaction may be inconsistent (tracker bits set for
  * write units never written), and the error handler may unwind the frame
- * holding the tracker. On an EWLF or a large area a low level or internal
+ * holding the tracker. On a small or a large area a low level or internal
  * error also forgets the scan, see the body.
  *
  * \param ctx Context of the LFTL area on whose behalf the operation was done,
@@ -59,10 +59,10 @@ static void raise_nvm_error(lftl_nvm_props_t*ctx, uint32_t err_code){
 static void raise_area_error(lftl_ctx_t*ctx, lftl_nvm_props_t*nvm_props, uint32_t err_code){
   if(LFTL_INVALID_POINTER != ctx){
     ctx->transaction_tracker = LFTL_INVALID_POINTER;
-    //an EWLF or a large area tracks its log in volatile memory: after a
+    //a small or a large area tracks its log in volatile memory: after a
     //failed flash operation, or an internal error, that state is not to be
     //trusted, and the next access scans again
-    if((lftl_is_ewlf(ctx) || lftl_is_large(ctx)) && (err_code >= LFTL_ERROR_LOW_LEVEL_ERASE)) ctx->data = LFTL_INVALID_POINTER;
+    if((lftl_is_small(ctx) || lftl_is_large(ctx)) && (err_code >= LFTL_ERROR_LOW_LEVEL_ERASE)) ctx->data = LFTL_INVALID_POINTER;
   }
   raise_nvm_error(nvm_props, err_code);
 }
@@ -162,7 +162,7 @@ static uint32_t crc32c(uint32_t crc, const void*const buf, unsigned int len) {
 }
 
 /**
- * \brief Compute (part of) a CRC-64/NVME, the checksum of EWLF records and of
+ * \brief Compute (part of) a CRC-64/NVME, the checksum of the records of small areas and of
  * the map and the data of large areas.
  *
  * Width 64, polynomial 0xAD93D23594C93659 (0x9A6C9329AC4BC9B5 reflected),
@@ -331,7 +331,7 @@ static void check_in_data(lftl_ctx_t*ctx, const void*const nvm_addr, uintptr_t s
 static lftl_ctx_t*get_other_ctx(lftl_ctx_t*ctx, const void*const nvm_addr){
   const lftl_ctx_t*stop=ctx;
   while(ctx->next != stop){
-    //Defensive only: lftl_register_area(_ewlf) always keeps the list
+    //Defensive only: lftl_register_area(_small) always keeps the list
     //properly circular, so an in-list node's `next` is never
     //LFTL_INVALID_POINTER; this `break` cannot be reached by any test.
     if(LFTL_INVALID_POINTER==ctx->next) break;
@@ -356,20 +356,20 @@ static lftl_ctx_t*get_any_ctx(lftl_ctx_t*ctx, const void*const nvm_addr){
 }
 
 static lftl_ctx_t*first_area;
-static lftl_ctx_t*first_area_ewlf;
+static lftl_ctx_t*first_area_small;
 static lftl_ctx_t*first_area_large;
 static lftl_nvm_props_t*first_nvm;
 
 /**
  * \brief Link an area into a circular list and register its NVM.
  *
- * Shared implementation for ::lftl_register_area and ::lftl_register_area_ewlf:
+ * Shared implementation for ::lftl_register_area and ::lftl_register_area_small:
  * inserts `ctx` into the circular linked list pointed to by `*first`
  * (creating a single-element self-loop if it was empty), then registers
  * `ctx->nvm_props` via ::lftl_register_nvm.
  *
  * \param ctx Context of the area to register
- * \param first Pointer to the head of the target list (::first_area, ::first_area_ewlf or ::first_area_large)
+ * \param first Pointer to the head of the target list (::first_area, ::first_area_small or ::first_area_large)
  */
 static void lftl_register_area_core(lftl_ctx_t*ctx, lftl_ctx_t**first){
   if(LFTL_INVALID_POINTER==*first){
@@ -387,7 +387,7 @@ static void lftl_register_area_core(lftl_ctx_t*ctx, lftl_ctx_t**first){
  * \brief Search a list of registered areas for one containing an address.
  *
  * \param addr Logical address to search for
- * \param first Head of the circular area list to search (::first_area, ::first_area_ewlf or ::first_area_large)
+ * \param first Head of the circular area list to search (::first_area, ::first_area_small or ::first_area_large)
  * \returns The matching context, or ::LFTL_INVALID_POINTER if `first` is
  *   ::LFTL_INVALID_POINTER or no area matches
  */
@@ -409,13 +409,13 @@ static lftl_ctx_t*addr_to_area_std(const void*const addr){
 }
 
 /**
- * \brief Search the registered EWLF areas for one containing an address.
+ * \brief Search the registered small areas for one containing an address.
  *
  * \param addr Logical address to search for
  * \returns The matching context, or ::LFTL_INVALID_POINTER if none matches
  */
-static lftl_ctx_t*addr_to_area_ewlf(const void*const addr){
-  return addr_to_area_core(addr, first_area_ewlf);
+static lftl_ctx_t*addr_to_area_small(const void*const addr){
+  return addr_to_area_core(addr, first_area_small);
 }
 
 /**
@@ -456,7 +456,7 @@ static lftl_nvm_props_t*addr_to_nvm(const void*const addr){
 /**
  * \brief Resolve an address to its owning area (if any) and physical NVM.
  *
- * Searches std areas first, then EWLF areas, then large areas, so that if the same NVM is
+ * Searches std areas first, then small areas, then large areas, so that if the same NVM is
  * shared by several areas the correct owning context is returned via
  * `*ctx`. If `addr` is not within any registered area, falls back to
  * ::addr_to_nvm to check whether it is at least within some registered
@@ -471,7 +471,7 @@ static lftl_nvm_props_t*addr_to_nvm(const void*const addr){
 static lftl_nvm_props_t*addr_to_area_and_nvm(const void*const addr, lftl_ctx_t**ctx){
   // we search first within LFTL areas to return the right ctx if several areas use the same NVM.
   *ctx = addr_to_area_std(addr);
-  if(LFTL_INVALID_POINTER == *ctx) *ctx = addr_to_area_ewlf(addr);
+  if(LFTL_INVALID_POINTER == *ctx) *ctx = addr_to_area_small(addr);
   if(LFTL_INVALID_POINTER == *ctx) *ctx = addr_to_area_large(addr);
   if(LFTL_INVALID_POINTER!=*ctx) return (*ctx)->nvm_props;
   // addr is not in any LFTL areas of any kind, check other NVM addresses
@@ -1022,8 +1022,8 @@ static void find_current_slot(lftl_ctx_t*ctx){
 }
 
 /*
- * EWLF areas. The design, its argument and its model check are in EWLF.md;
- * test/ewlf-model/proto_v4.py is the model this code mirrors, function by
+ * Small areas. The design, its argument and its model check are in EWLF.md;
+ * test/log-model/proto_v4.py is the model this code mirrors, function by
  * function where one exists.
  *
  * area = N data units, then 2 log units, in address order
@@ -1040,72 +1040,72 @@ static void find_current_slot(lftl_ctx_t*ctx){
  * a reading that a later boot could contradict.
  */
 
-/// Size in bytes of the content of an EWLF record's meta field: a 32-bit
+/// Size in bytes of the content of the meta field of a small area's record: a 32-bit
 /// version followed by a 64-bit checksum, both little endian.
-#define EWLF_META_SIZE 12
+#define SMALL_META_SIZE 12
 
 /// Size in bytes of the content of a log entry: a 16-bit generation, the
 /// data unit and the position of the record it names (one byte each), the
 /// record's 32-bit version, then the CRC-64/NVME of those 8 bytes, all
 /// little endian.
-#define EWLF_ENTRY_SIZE 16
+#define SMALL_ENTRY_SIZE 16
 
 /// Value of `ctx->data` between a scan that found a repair to do and
-/// ::ewlf_complete: nothing is shown, the state of the scan is kept.
+/// ::log_complete: nothing is shown, the state of the scan is kept.
 /// ::LFTL_INVALID_POINTER there means "not scanned since the reset".
-#define EWLF_PENDING_POINTER ((void*)-2)
+#define LOG_PENDING_POINTER ((void*)-2)
 
-/// Bits of ::lftl_ewlf_log_unit_t::flags.
-#define EWLF_UNIT_PROVEN    1 /**< a valid entry's confirm read all zeros */
-#define EWLF_UNIT_CLOSED    2 /**< a reserved position is started, or a certificate read all zeros: no regular append */
-#define EWLF_UNIT_CERTIFIED 4 /**< a certificate read all zeros: the other unit's erase returned */
-#define EWLF_UNIT_CONFIRMED 8 /**< the newest valid entry's confirm read all zeros */
+/// Bits of ::lftl_log_unit_t::flags.
+#define LOG_UNIT_PROVEN    1 /**< a valid entry's confirm read all zeros */
+#define LOG_UNIT_CLOSED    2 /**< a reserved position is started, or a certificate read all zeros: no regular append */
+#define LOG_UNIT_CERTIFIED 4 /**< a certificate read all zeros: the other unit's erase returned */
+#define LOG_UNIT_CONFIRMED 8 /**< the newest valid entry's confirm read all zeros */
 
 /**
- * \brief Physical size in bytes of every all-zeros word of an EWLF area: a
+ * \brief Physical size in bytes of every all-zeros word of a small or a large area: a
  * record's start marker, a pair's marker and confirm, a certificate. One
  * write unit.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static uintptr_t ewlf_flag_phy_size(lftl_ctx_t*ctx){
+static uintptr_t log_flag_phy_size(lftl_ctx_t*ctx){
   return ctx->nvm_props->write_size;
 }
 
 /**
- * \brief Physical size in bytes of an EWLF record's meta field:
- * ::EWLF_META_SIZE rounded up to whole write units, programmed in one call.
+ * \brief Physical size in bytes of the meta field of a small area's record:
+ * ::SMALL_META_SIZE rounded up to whole write units, programmed in one call.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  */
-static uintptr_t ewlf_meta_phy_size(lftl_ctx_t*ctx){
+static uintptr_t small_meta_phy_size(lftl_ctx_t*ctx){
   const uint32_t write_size = ctx->nvm_props->write_size;
-  return LFTL_DIV_CEIL(EWLF_META_SIZE, write_size) * write_size;
+  return LFTL_DIV_CEIL(SMALL_META_SIZE, write_size) * write_size;
 }
 
 /**
- * \brief Physical size in bytes of a log entry: ::EWLF_ENTRY_SIZE rounded up
+ * \brief Physical size in bytes of a log entry: ::SMALL_ENTRY_SIZE rounded up
  * to whole write units, programmed in one call.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  */
-static uintptr_t ewlf_entry_phy_size(lftl_ctx_t*ctx){
+static uintptr_t small_entry_phy_size(lftl_ctx_t*ctx){
   const uint32_t write_size = ctx->nvm_props->write_size;
-  return LFTL_DIV_CEIL(EWLF_ENTRY_SIZE, write_size) * write_size;
+  return LFTL_DIV_CEIL(SMALL_ENTRY_SIZE, write_size) * write_size;
 }
 
 /*
- * Large areas (LARGE.md). Their log is the one of EWLF areas, in its
- * record-in-the-pair form (test/ewlf-model/proto_v4p.py): the data of a pair
+ * Large areas (LARGE.md). Their log is the one of small areas, in its
+ * record-in-the-pair form (test/log-model/proto_v4p.py): the data of a pair
  * is the map of the chunks of the data, and the chunks live in a pool of
- * erase units, one chunk per unit (test/ewlf-model/proto_c2.py with one slot
+ * erase units, one chunk per unit (test/log-model/proto_c2.py with one slot
  * per unit, the model of the pool rules).
  *
  * area = U pool units, then 2 log units, in address order
  *
  * pool unit: one chunk, the erase unit whole: no marker, no checksum
  * log unit:  pairs from its base up, P regular then R reserved, then X
- *            certificate write units (zeros), as for an EWLF area
+ *            certificate write units (zeros), as for a small area
  *   pair   = marker (zeros) | map | meta | confirm (zeros)
  *   map    = the pool unit of each chunk (16 bits, 0xFFFF: never written),
  *            the head unit (16 bits), the CRC-64/NVME of the data (64 bits),
@@ -1146,7 +1146,7 @@ static unsigned int large_n_chunks(lftl_ctx_t*ctx){
  * \param ctx Context of the large area
  */
 static unsigned int large_n_pool(lftl_ctx_t*ctx){
-  return n_pages(ctx) - LFTL_EWLF_LOG_UNITS;
+  return n_pages(ctx) - LFTL_LOG_UNITS;
 }
 
 /**
@@ -1183,163 +1183,163 @@ static uintptr_t large_meta_phy_size(lftl_ctx_t*ctx){
 
 /**
  * \brief Physical size in bytes of a log pair: marker, entry, confirm for
- * an EWLF area; marker, map, meta, confirm for a large one.
+ * a small area; marker, map, meta, confirm for a large one.
  *
- * \param ctx Context of the EWLF or large area
+ * \param ctx Context of the small or large area
  */
-static uintptr_t ewlf_pair_phy_size(lftl_ctx_t*ctx){
-  if(lftl_is_large(ctx)) return 2*ewlf_flag_phy_size(ctx) + large_map_phy_size(ctx) + large_meta_phy_size(ctx);
-  return 2*ewlf_flag_phy_size(ctx) + ewlf_entry_phy_size(ctx);
+static uintptr_t log_pair_phy_size(lftl_ctx_t*ctx){
+  if(lftl_is_large(ctx)) return 2*log_flag_phy_size(ctx) + large_map_phy_size(ctx) + large_meta_phy_size(ctx);
+  return 2*log_flag_phy_size(ctx) + small_entry_phy_size(ctx);
 }
 
 /**
- * \brief Physical size in bytes of one whole EWLF record: start marker,
+ * \brief Physical size in bytes of one whole record of a small area: start marker,
  * data rounded up to whole write units, meta field.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  */
-static uintptr_t ewlf_record_phy_size(lftl_ctx_t*ctx){
-  return ewlf_flag_phy_size(ctx) + data_phy_size(ctx) + ewlf_meta_phy_size(ctx);
+static uintptr_t small_record_phy_size(lftl_ctx_t*ctx){
+  return log_flag_phy_size(ctx) + data_phy_size(ctx) + small_meta_phy_size(ctx);
 }
 
 /**
- * \brief Number of data units of an EWLF area: all its erase units but the
+ * \brief Number of data units of a small area: all its erase units but the
  * two log units at its end. For a large area, its pool units.
  *
- * \param ctx Context of the EWLF or large area
+ * \param ctx Context of the small or large area
  */
-static unsigned int ewlf_n_data_units(lftl_ctx_t*ctx){
-  return n_pages(ctx) - LFTL_EWLF_LOG_UNITS;
+static unsigned int area_n_data_units(lftl_ctx_t*ctx){
+  return n_pages(ctx) - LFTL_LOG_UNITS;
 }
 
 /**
  * \brief Number of record positions used in a data unit: what fits, 256 at
  * most since an entry names a position on one byte.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  */
-static unsigned int ewlf_records_per_unit(lftl_ctx_t*ctx){
-  const uintptr_t n = page_size(ctx) / ewlf_record_phy_size(ctx);
+static unsigned int small_records_per_unit(lftl_ctx_t*ctx){
+  const uintptr_t n = page_size(ctx) / small_record_phy_size(ctx);
   return n > 256 ? 256 : n;
 }
 
 /**
  * \brief Number of certificate write units of a log unit, `X` of EWLF.md.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static unsigned int ewlf_n_certs(lftl_ctx_t*ctx){
-  return ctx->ewlf_certificates ? ctx->ewlf_certificates : LFTL_EWLF_CERTIFICATES;
+static unsigned int log_n_certs(lftl_ctx_t*ctx){
+  return ctx->log_certificates ? ctx->log_certificates : LFTL_LOG_CERTIFICATES;
 }
 
 /**
  * \brief Number of pair positions of a log unit, regular and reserved:
  * `P` + `R` of EWLF.md. 0 when the certificates leave no room.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static unsigned int ewlf_n_positions(lftl_ctx_t*ctx){
-  const uintptr_t certs_size = ewlf_n_certs(ctx) * ewlf_flag_phy_size(ctx);
+static unsigned int log_n_positions(lftl_ctx_t*ctx){
+  const uintptr_t certs_size = log_n_certs(ctx) * log_flag_phy_size(ctx);
   if(certs_size >= page_size(ctx)) return 0;
-  return (page_size(ctx) - certs_size) / ewlf_pair_phy_size(ctx);
+  return (page_size(ctx) - certs_size) / log_pair_phy_size(ctx);
 }
 
 /**
  * \brief Number of regular pair positions of a log unit, `P` of EWLF.md:
- * the positions before the ::LFTL_EWLF_RESERVED_PAIRS reserved ones.
+ * the positions before the ::LFTL_LOG_RESERVED_PAIRS reserved ones.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static unsigned int ewlf_n_regular(lftl_ctx_t*ctx){
-  const unsigned int n = ewlf_n_positions(ctx);
-  return n > LFTL_EWLF_RESERVED_PAIRS ? n - LFTL_EWLF_RESERVED_PAIRS : 0;
+static unsigned int log_n_regular(lftl_ctx_t*ctx){
+  const unsigned int n = log_n_positions(ctx);
+  return n > LFTL_LOG_RESERVED_PAIRS ? n - LFTL_LOG_RESERVED_PAIRS : 0;
 }
 
 /**
  * \brief Physical address of a record position.
  *
- * \param ctx Context of the EWLF area
- * \param unit Index of the data unit, in `[0, ewlf_n_data_units(ctx))`
+ * \param ctx Context of the small area
+ * \param unit Index of the data unit, in `[0, area_n_data_units(ctx))`
  * \param pos Position in the unit, 0 at its top
  */
-static uint8_t* ewlf_record_addr(lftl_ctx_t*ctx, unsigned int unit, unsigned int pos){
-  return ((uint8_t*)ctx->area) + (unit+1)*page_size(ctx) - (pos+1)*ewlf_record_phy_size(ctx);
+static uint8_t* small_record_addr(lftl_ctx_t*ctx, unsigned int unit, unsigned int pos){
+  return ((uint8_t*)ctx->area) + (unit+1)*page_size(ctx) - (pos+1)*small_record_phy_size(ctx);
 }
 
 /**
  * \brief Physical address of a record's data.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  * \param record_addr Physical address of the record
  */
-static uint8_t* ewlf_record_data(lftl_ctx_t*ctx, const uint8_t*record_addr){
-  return (uint8_t*)record_addr + ewlf_flag_phy_size(ctx);
+static uint8_t* small_record_data(lftl_ctx_t*ctx, const uint8_t*record_addr){
+  return (uint8_t*)record_addr + log_flag_phy_size(ctx);
 }
 
 /**
  * \brief Physical address of a record's meta field.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  * \param record_addr Physical address of the record
  */
-static uint8_t* ewlf_record_meta(lftl_ctx_t*ctx, const uint8_t*record_addr){
-  return (uint8_t*)record_addr + ewlf_flag_phy_size(ctx) + data_phy_size(ctx);
+static uint8_t* small_record_meta(lftl_ctx_t*ctx, const uint8_t*record_addr){
+  return (uint8_t*)record_addr + log_flag_phy_size(ctx) + data_phy_size(ctx);
 }
 
 /**
  * \brief Physical address of a log unit.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param l Index of the log unit, 0 or 1: generation g lives in unit g mod 2
  */
-static uint8_t* ewlf_log_base(lftl_ctx_t*ctx, unsigned int l){
-  return ((uint8_t*)ctx->area) + (ewlf_n_data_units(ctx) + l)*page_size(ctx);
+static uint8_t* log_unit_base(lftl_ctx_t*ctx, unsigned int l){
+  return ((uint8_t*)ctx->area) + (area_n_data_units(ctx) + l)*page_size(ctx);
 }
 
 /**
  * \brief Physical address of a pair position: its marker.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param l Index of the log unit
  * \param q Position, regular ones first
  */
-static uint8_t* ewlf_pair_addr(lftl_ctx_t*ctx, unsigned int l, unsigned int q){
-  return ewlf_log_base(ctx,l) + q*ewlf_pair_phy_size(ctx);
+static uint8_t* log_pair_addr(lftl_ctx_t*ctx, unsigned int l, unsigned int q){
+  return log_unit_base(ctx,l) + q*log_pair_phy_size(ctx);
 }
 
 /**
  * \brief Physical address of a certificate write unit.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param l Index of the log unit
  * \param i Index of the certificate
  */
-static uint8_t* ewlf_cert_addr(lftl_ctx_t*ctx, unsigned int l, unsigned int i){
-  return ewlf_log_base(ctx,l) + ewlf_n_positions(ctx)*ewlf_pair_phy_size(ctx) + i*ewlf_flag_phy_size(ctx);
+static uint8_t* log_cert_addr(lftl_ctx_t*ctx, unsigned int l, unsigned int i){
+  return log_unit_base(ctx,l) + log_n_positions(ctx)*log_pair_phy_size(ctx) + i*log_flag_phy_size(ctx);
 }
 
-/// The content of an EWLF record's meta field, in volatile memory.
+/// The content of the meta field of a small area's record, in volatile memory.
 typedef struct {
   uint32_t version;  /**< format writes 1, each update the current version plus one */
-  uint64_t checksum; /**< CRC-64/NVME of the version then the data, see ::ewlf_checksum_start */
-} ewlf_meta_t;
+  uint64_t checksum; /**< CRC-64/NVME of the version then the data, see ::data_checksum_start */
+} small_meta_t;
 
 /**
- * \brief Start the checksum of an EWLF record: a CRC-64/NVME over the four
+ * \brief Start the checksum of a small area's record: a CRC-64/NVME over the four
  * bytes of its version, little endian, then its data
- * (::ewlf_checksum_update), then ::ewlf_checksum_end.
+ * (::data_checksum_update), then ::data_checksum_end.
  *
  * \param version The record's version
  * \returns The checksum so far
  */
-static uint64_t ewlf_checksum_start(uint32_t version){
+static uint64_t data_checksum_start(uint32_t version){
   uint8_t bytes[sizeof(version)];
   for(unsigned int i=0;i<sizeof(version);i++) bytes[i] = (uint8_t)(version >> (8*i));
   return crc64_update(~(uint64_t)0,bytes,sizeof(bytes));
 }
 
 /**
- * \brief Update the checksum of an EWLF record with a (possibly non-RAM) range.
+ * \brief Update the checksum of a small area's record with a (possibly non-RAM) range.
  *
  * \param ctx Context of the LFTL area on whose behalf this checksum is computed
  * \param crc Checksum so far
@@ -1347,7 +1347,7 @@ static uint64_t ewlf_checksum_start(uint32_t version){
  * \param size Size in bytes of the range
  * \returns The updated checksum
  */
-static uint64_t ewlf_checksum_update(lftl_ctx_t*ctx, uint64_t crc, const void*const src, uintptr_t size){
+static uint64_t data_checksum_update(lftl_ctx_t*ctx, uint64_t crc, const void*const src, uintptr_t size){
   const uint8_t*src8 = (const uint8_t*)src;
   uint64_t buf[16];
   while(size){
@@ -1361,13 +1361,13 @@ static uint64_t ewlf_checksum_update(lftl_ctx_t*ctx, uint64_t crc, const void*co
 }
 
 /**
- * \brief Update the checksum of an EWLF record with erased (0xFF) bytes.
+ * \brief Update the checksum of a small area's record with erased (0xFF) bytes.
  *
  * \param crc Checksum so far
  * \param size Number of erased bytes
  * \returns The updated checksum
  */
-static uint64_t ewlf_checksum_update_erased(uint64_t crc, uintptr_t size){
+static uint64_t data_checksum_update_erased(uint64_t crc, uintptr_t size){
   uint8_t erased[16];
   memset(erased,0xFF,sizeof(erased));
   while(size){
@@ -1379,12 +1379,12 @@ static uint64_t ewlf_checksum_update_erased(uint64_t crc, uintptr_t size){
 }
 
 /**
- * \brief Finish the checksum of an EWLF record.
+ * \brief Finish the checksum of a small area's record.
  *
  * \param crc Checksum so far
  * \returns The value stored in the record's meta field
  */
-static uint64_t ewlf_checksum_end(uint64_t crc){
+static uint64_t data_checksum_end(uint64_t crc){
   return ~crc;
 }
 
@@ -1392,20 +1392,20 @@ static uint64_t ewlf_checksum_end(uint64_t crc){
  * \brief Encode a meta field: version then checksum, little endian.
  *
  * \param meta The content
- * \param bytes Destination, ::EWLF_META_SIZE bytes at least
+ * \param bytes Destination, ::SMALL_META_SIZE bytes at least
  */
-static void ewlf_meta_to_bytes(const ewlf_meta_t*meta, uint8_t*bytes){
+static void small_meta_to_bytes(const small_meta_t*meta, uint8_t*bytes){
   for(unsigned int i=0;i<sizeof(meta->version);i++) bytes[i] = (uint8_t)(meta->version >> (8*i));
   for(unsigned int i=0;i<sizeof(meta->checksum);i++) bytes[sizeof(meta->version)+i] = (uint8_t)(meta->checksum >> (8*i));
 }
 
 /**
- * \brief Decode a meta field, see ::ewlf_meta_to_bytes.
+ * \brief Decode a meta field, see ::small_meta_to_bytes.
  *
  * \param meta Destination
- * \param bytes The field as read, ::EWLF_META_SIZE bytes at least
+ * \param bytes The field as read, ::SMALL_META_SIZE bytes at least
  */
-static void ewlf_meta_from_bytes(ewlf_meta_t*meta, const uint8_t*bytes){
+static void small_meta_from_bytes(small_meta_t*meta, const uint8_t*bytes){
   meta->version = 0;
   for(unsigned int i=0;i<sizeof(meta->version);i++) meta->version |= ((uint32_t)bytes[i]) << (8*i);
   meta->checksum = 0;
@@ -1413,17 +1413,17 @@ static void ewlf_meta_from_bytes(ewlf_meta_t*meta, const uint8_t*bytes){
 }
 
 /**
- * \brief Program an EWLF record's meta field, in one call.
+ * \brief Program the meta field of a small area's record, in one call.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  * \param record_addr Physical address of the record
  * \param meta The content
  */
-static void ewlf_write_meta(lftl_ctx_t*ctx, uint8_t*record_addr, const ewlf_meta_t*meta){
+static void small_write_meta(lftl_ctx_t*ctx, uint8_t*record_addr, const small_meta_t*meta){
   uint64_t buf[SIZE64(LFTL_WU_MAX_SIZE)];
   memset(buf,0,sizeof(buf));
-  ewlf_meta_to_bytes(meta,(uint8_t*)buf);
-  nvm_write(ctx,ctx->nvm_props,ewlf_record_meta(ctx,record_addr),buf,ewlf_meta_phy_size(ctx));
+  small_meta_to_bytes(meta,(uint8_t*)buf);
+  nvm_write(ctx,ctx->nvm_props,small_record_meta(ctx,record_addr),buf,small_meta_phy_size(ctx));
 }
 
 /// What the map of a new pair of a large area holds, see ::large_program_map.
@@ -1442,20 +1442,20 @@ typedef struct large_map_src_struct {
 /// or, for a large area, which map.
 typedef struct {
   uint16_t gen;     /**< generation of the log unit holding the entry */
-  uint8_t unit;     /**< EWLF: data unit of the record */
-  uint8_t pos;      /**< EWLF: position of the record in its unit */
+  uint8_t unit;     /**< small: data unit of the record */
+  uint8_t pos;      /**< small: position of the record in its unit */
   uint32_t version; /**< version of the record or the map */
   const large_map_src_t*map; /**< large: how the map of a new pair is made; unused when read */
-} ewlf_entry_t;
+} log_entry_t;
 
 /**
  * \brief Encode a log entry: generation, unit, position, version, then the
  * CRC-64/NVME of those 8 bytes, little endian.
  *
  * \param e The content
- * \param bytes Destination, ::EWLF_ENTRY_SIZE bytes
+ * \param bytes Destination, ::SMALL_ENTRY_SIZE bytes
  */
-static void ewlf_entry_to_bytes(const ewlf_entry_t*e, uint8_t*bytes){
+static void small_entry_to_bytes(const log_entry_t*e, uint8_t*bytes){
   bytes[0] = (uint8_t)e->gen;
   bytes[1] = (uint8_t)(e->gen >> 8);
   bytes[2] = e->unit;
@@ -1466,13 +1466,13 @@ static void ewlf_entry_to_bytes(const ewlf_entry_t*e, uint8_t*bytes){
 }
 
 /**
- * \brief Decode a log entry, see ::ewlf_entry_to_bytes.
+ * \brief Decode a log entry, see ::small_entry_to_bytes.
  *
  * \param e Destination
- * \param bytes The entry as read, ::EWLF_ENTRY_SIZE bytes
+ * \param bytes The entry as read, ::SMALL_ENTRY_SIZE bytes
  * \returns Whether its CRC verifies
  */
-static bool ewlf_entry_from_bytes(ewlf_entry_t*e, const uint8_t*bytes){
+static bool small_entry_from_bytes(log_entry_t*e, const uint8_t*bytes){
   uint64_t crc = 0;
   for(unsigned int i=0;i<8;i++) crc |= ((uint64_t)bytes[8+i]) << (8*i);
   if(crc != ~crc64_update(~(uint64_t)0,bytes,8)) return false;
@@ -1491,13 +1491,13 @@ static bool ewlf_entry_from_bytes(ewlf_entry_t*e, const uint8_t*bytes){
  * refused by the flash: the protocol then steps over it. Any other failure
  * is fatal, as everywhere.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param addr Physical destination
  * \param src Source, in volatile memory
  * \param size Size in bytes, whole write units
  * \returns false when the flash refused the program and programmed nothing
  */
-static bool ewlf_try_write(lftl_ctx_t*ctx, uint8_t*addr, const void*src, uintptr_t size){
+static bool log_try_write(lftl_ctx_t*ctx, uint8_t*addr, const void*src, uintptr_t size){
   const uint8_t status = ctx->nvm_props->write(addr, src, size);
   if(LFTL_NVM_STATUS_REFUSED == status) return false;
   if(status) raise_area_error(ctx,ctx->nvm_props,LFTL_ERROR_LOW_LEVEL_WRITE | status);
@@ -1507,14 +1507,14 @@ static bool ewlf_try_write(lftl_ctx_t*ctx, uint8_t*addr, const void*src, uintptr
 /**
  * \brief Program one all-zeros word: a marker, a confirm or a certificate.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param addr Physical address of the word
  * \returns false when the flash refused the program
  */
-static bool ewlf_try_zeros(lftl_ctx_t*ctx, uint8_t*addr){
+static bool log_try_zeros(lftl_ctx_t*ctx, uint8_t*addr){
   uint64_t zeros[SIZE64(LFTL_WU_MAX_SIZE)];
   memset(zeros,0,sizeof(zeros));
-  return ewlf_try_write(ctx,addr,zeros,ewlf_flag_phy_size(ctx));
+  return log_try_write(ctx,addr,zeros,log_flag_phy_size(ctx));
 }
 
 /**
@@ -1554,7 +1554,7 @@ static uint8_t*large_unit_addr(lftl_ctx_t*ctx, unsigned int u){
  * \param ctx Context of the large area
  */
 static const uint8_t*large_map(lftl_ctx_t*ctx){
-  return ewlf_pair_addr(ctx,ctx->ewlf.d_unit,ctx->ewlf.d_q) + ewlf_flag_phy_size(ctx);
+  return log_pair_addr(ctx,ctx->log.d_unit,ctx->log.d_q) + log_flag_phy_size(ctx);
 }
 
 /**
@@ -1768,7 +1768,7 @@ static bool large_program_map(lftl_ctx_t*ctx, uint8_t*dst, const large_map_src_t
     //the units and the head, then the checksum of the data
     for(uintptr_t b=0;(b < valued) && ((off + b)/2 <= n);b+=2) large_check_unit(ctx,large_get16(buf+b),n_pool);
     *crc = crc64_update(*crc,buf,valued);
-    if(!ewlf_try_write(ctx,dst+off,buf,len)) return false;
+    if(!log_try_write(ctx,dst+off,buf,len)) return false;
   }
   return true;
 }
@@ -1783,8 +1783,8 @@ static bool large_program_map(lftl_ctx_t*ctx, uint8_t*dst, const large_map_src_t
  * \param entry Version and map of the entry
  * \returns false when the flash refused a program
  */
-static bool large_try_payload(lftl_ctx_t*ctx, uint8_t*pair, uint16_t gen, const ewlf_entry_t*entry){
-  uint8_t*const map = pair + ewlf_flag_phy_size(ctx);
+static bool large_try_payload(lftl_ctx_t*ctx, uint8_t*pair, uint16_t gen, const log_entry_t*entry){
+  uint8_t*const map = pair + log_flag_phy_size(ctx);
   uint64_t crc = ~(uint64_t)0;
   if(!large_program_map(ctx,map,entry->map,&crc)) return false;
   uint64_t buf64[SIZE64(LFTL_WU_MAX_SIZE)];
@@ -1794,7 +1794,7 @@ static bool large_try_payload(lftl_ctx_t*ctx, uint8_t*pair, uint16_t gen, const 
   for(unsigned int i=0;i<4;i++) buf[4+i] = (uint8_t)(entry->version >> (8*i));
   crc = ~crc64_update(crc,buf,8);
   for(unsigned int i=0;i<8;i++) buf[8+i] = (uint8_t)(crc >> (8*i));
-  return ewlf_try_write(ctx,map+large_map_phy_size(ctx),buf,large_meta_phy_size(ctx));
+  return log_try_write(ctx,map+large_map_phy_size(ctx),buf,large_meta_phy_size(ctx));
 }
 
 /**
@@ -1813,14 +1813,14 @@ static bool large_try_payload(lftl_ctx_t*ctx, uint8_t*pair, uint16_t gen, const 
  * \returns -1 when every byte of the pair reads erased, 1 when its entry is
  *   valid, 0 otherwise
  */
-static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, ewlf_entry_t*e, bool*confirmed){
-  const uintptr_t flag_size = ewlf_flag_phy_size(ctx);
+static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, log_entry_t*e, bool*confirmed){
+  const uintptr_t flag_size = log_flag_phy_size(ctx);
   const uintptr_t map_size = large_map_size(ctx);
   const uintptr_t map_phy = large_map_phy_size(ctx);
   const uintptr_t meta_phy = large_meta_phy_size(ctx);
   const unsigned int n = large_n_chunks(ctx);
   const unsigned int n_pool = large_n_pool(ctx);
-  const uint8_t*const pair = ewlf_pair_addr(ctx,l,q);
+  const uint8_t*const pair = log_pair_addr(ctx,l,q);
   uint64_t buf64[SIZE64(LARGE_BLOCK)];
   uint8_t*const buf = (uint8_t*)buf64;
   bool in_range = true;
@@ -1842,7 +1842,7 @@ static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, ewlf_
     if(map_erased){
       erased_pending += valued;
     } else {
-      crc = ewlf_checksum_update_erased(crc,erased_pending);
+      crc = data_checksum_update_erased(crc,erased_pending);
       erased_pending = 0;
       crc = crc64_update(crc,buf,valued);
     }
@@ -1856,7 +1856,7 @@ static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, ewlf_
   if(UNIT_ERASED != unit_state_of(buf,meta_phy+flag_size)) erased = false;
   if(erased) return -1;
   *confirmed = UNIT_ZERO == unit_state_of(buf+meta_phy,flag_size);
-  crc = ewlf_checksum_update_erased(crc,erased_pending);
+  crc = data_checksum_update_erased(crc,erased_pending);
   crc = ~crc64_update(crc,buf,8);
   uint64_t stored = 0;
   for(unsigned int i=0;i<8;i++) stored |= ((uint64_t)buf[8+i]) << (8*i);
@@ -1876,7 +1876,7 @@ static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, ewlf_
  * The two log units always hold adjacent generations, so 16 bits compared
  * as successors never wrap into a wrong order.
  */
-static bool ewlf_gen_newer(uint16_t a, uint16_t b){
+static bool log_gen_newer(uint16_t a, uint16_t b){
   return ((int16_t)(uint16_t)(a - b)) > 0;
 }
 
@@ -1891,19 +1891,19 @@ static bool ewlf_gen_newer(uint16_t a, uint16_t b){
  * one at the highest position. Confirms and certificates count only when
  * they read all zeros: a few flipped bits in an erased word prove nothing.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param l Index of the log unit
  * \param u Output: the reading
  * \param newest Output: the newest valid entry, when `u->newest` is not -1
  */
-static void ewlf_read_log_unit(lftl_ctx_t*ctx, unsigned int l, lftl_ewlf_log_unit_t*u, ewlf_entry_t*newest){
-  const uintptr_t flag_size = ewlf_flag_phy_size(ctx);
-  const uintptr_t entry_size = ewlf_entry_phy_size(ctx);
-  const uintptr_t pair_size = ewlf_pair_phy_size(ctx);
-  const unsigned int n_positions = ewlf_n_positions(ctx);
-  const unsigned int n_regular = ewlf_n_regular(ctx);
-  const unsigned int n_data_units = ewlf_n_data_units(ctx);
-  const unsigned int records_per_unit = ewlf_records_per_unit(ctx);
+static void log_read_unit(lftl_ctx_t*ctx, unsigned int l, lftl_log_unit_t*u, log_entry_t*newest){
+  const uintptr_t flag_size = log_flag_phy_size(ctx);
+  const uintptr_t entry_size = small_entry_phy_size(ctx);
+  const uintptr_t pair_size = log_pair_phy_size(ctx);
+  const unsigned int n_positions = log_n_positions(ctx);
+  const unsigned int n_regular = log_n_regular(ctx);
+  const unsigned int n_data_units = area_n_data_units(ctx);
+  const unsigned int records_per_unit = small_records_per_unit(ctx);
   uint64_t buf[SIZE64(3*LFTL_WU_MAX_SIZE)];
   const uint8_t*const bytes = (const uint8_t*)buf;
   u->started = -1;
@@ -1913,42 +1913,42 @@ static void ewlf_read_log_unit(lftl_ctx_t*ctx, unsigned int l, lftl_ewlf_log_uni
   u->flags = 0;
   const bool large = lftl_is_large(ctx);
   for(unsigned int q=0;q<n_positions;q++){
-    ewlf_entry_t e;
+    log_entry_t e;
     bool confirmed;
     if(large){
       const int r = large_read_pair(ctx,l,q,&e,&confirmed);
       if(r < 0) continue;
       u->started = q;
-      if(q >= n_regular) u->flags |= EWLF_UNIT_CLOSED;
+      if(q >= n_regular) u->flags |= LOG_UNIT_CLOSED;
       if(0 == r) continue;
     } else {
-      nvm_read(ctx,ctx->nvm_props,buf,ewlf_pair_addr(ctx,l,q),pair_size);
+      nvm_read(ctx,ctx->nvm_props,buf,log_pair_addr(ctx,l,q),pair_size);
       if(UNIT_ERASED == unit_state_of(bytes,pair_size)) continue;
       u->started = q;
-      if(q >= n_regular) u->flags |= EWLF_UNIT_CLOSED;
-      if(!ewlf_entry_from_bytes(&e,bytes+flag_size)) continue;
+      if(q >= n_regular) u->flags |= LOG_UNIT_CLOSED;
+      if(!small_entry_from_bytes(&e,bytes+flag_size)) continue;
       if((e.unit >= n_data_units) || (e.pos >= records_per_unit)) continue;
       e.map = 0;
       confirmed = UNIT_ZERO == unit_state_of(bytes+flag_size+entry_size,flag_size);
     }
     if((e.gen & 1) != l) continue;
-    if((u->newest < 0) || ewlf_gen_newer(e.gen,u->gen)) u->gen = e.gen;
+    if((u->newest < 0) || log_gen_newer(e.gen,u->gen)) u->gen = e.gen;
     u->newest = q;
     *newest = e;
     if(confirmed){
-      u->flags |= EWLF_UNIT_PROVEN | EWLF_UNIT_CONFIRMED;
+      u->flags |= LOG_UNIT_PROVEN | LOG_UNIT_CONFIRMED;
     } else {
-      u->flags &= ~EWLF_UNIT_CONFIRMED;
+      u->flags &= ~LOG_UNIT_CONFIRMED;
     }
   }
-  const unsigned int n_certs = ewlf_n_certs(ctx);
+  const unsigned int n_certs = log_n_certs(ctx);
   const unsigned int chunk_max = sizeof(buf) / flag_size;
   for(unsigned int i=0;i<n_certs;){
     const unsigned int chunk = (n_certs - i) > chunk_max ? chunk_max : (n_certs - i);
-    nvm_read(ctx,ctx->nvm_props,buf,ewlf_cert_addr(ctx,l,i),chunk*flag_size);
+    nvm_read(ctx,ctx->nvm_props,buf,log_cert_addr(ctx,l,i),chunk*flag_size);
     for(unsigned int j=0;j<chunk;j++){
       const unit_state_t state = unit_state_of(bytes + j*flag_size,flag_size);
-      if(UNIT_ZERO == state) u->flags |= EWLF_UNIT_CERTIFIED | EWLF_UNIT_CLOSED;
+      if(UNIT_ZERO == state) u->flags |= LOG_UNIT_CERTIFIED | LOG_UNIT_CLOSED;
       if(UNIT_ERASED == state) u->certs_free++;
     }
     i += chunk;
@@ -1963,12 +1963,12 @@ static void ewlf_read_log_unit(lftl_ctx_t*ctx, unsigned int l, lftl_ewlf_log_uni
  * Without a certificate of the live unit nothing entered the other one
  * since its erase: what it reads is a dead life or a ghost, not consulted.
  *
- * \param st State of the EWLF area
+ * \param st State of the small or large area
  */
-static bool ewlf_uncertain(const lftl_ewlf_state_t*st){
-  const lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  const lftl_ewlf_log_unit_t*const O = &st->unit[1 - st->live];
-  return (O->started >= 0) && (O->newest < 0) && (0 != (L->flags & EWLF_UNIT_CERTIFIED));
+static bool log_uncertain(const lftl_log_state_t*st){
+  const lftl_log_unit_t*const L = &st->unit[st->live];
+  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
+  return (O->started >= 0) && (O->newest < 0) && (0 != (L->flags & LOG_UNIT_CERTIFIED));
 }
 
 /**
@@ -1976,39 +1976,39 @@ static bool ewlf_uncertain(const lftl_ewlf_state_t*st){
  * the model): it is proven, nothing is started above it in the live unit,
  * and the other unit is not uncertain.
  *
- * \param st State of the EWLF area
+ * \param st State of the small or large area
  */
-static bool ewlf_top_solid(const lftl_ewlf_state_t*st){
-  const lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  return (0 != (L->flags & EWLF_UNIT_CONFIRMED)) && (L->started == L->newest) && !ewlf_uncertain(st);
+static bool log_top_solid(const lftl_log_state_t*st){
+  const lftl_log_unit_t*const L = &st->unit[st->live];
+  return (0 != (L->flags & LOG_UNIT_CONFIRMED)) && (L->started == L->newest) && !log_uncertain(st);
 }
 
 /**
  * \brief The repair the state calls for, and whether it has room: what
- * ::ewlf_bury will do, decided without programming.
+ * ::log_bury will do, decided without programming.
  *
  * Sets `st->pending` and `st->stuck`.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_plan_repair(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  const lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  const lftl_ewlf_log_unit_t*const O = &st->unit[1 - st->live];
-  const int n_positions = ewlf_n_positions(ctx);
-  const int n_regular = ewlf_n_regular(ctx);
+static void log_plan_repair(lftl_ctx_t*ctx){
+  lftl_log_state_t*const st = &ctx->log;
+  const lftl_log_unit_t*const L = &st->unit[st->live];
+  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
+  const int n_positions = log_n_positions(ctx);
+  const int n_regular = log_n_regular(ctx);
   st->stuck = 0;
-  if(ewlf_top_solid(st)){
+  if(log_top_solid(st)){
     st->pending = LFTL_REPAIR_NONE;
     return;
   }
-  if(ewlf_uncertain(st)){
+  if(log_uncertain(st)){
     st->pending = LFTL_REPAIR_CARRY;
     st->stuck = (O->started + 1 >= n_positions);
     return;
   }
   const int first_reserved = (L->started + 1 > n_regular) ? (L->started + 1) : n_regular;
-  if((0 == (L->flags & EWLF_UNIT_CLOSED)) && (L->started + 1 < n_regular)){
+  if((0 == (L->flags & LOG_UNIT_CLOSED)) && (L->started + 1 < n_regular)){
     st->pending = LFTL_REPAIR_BURY;
     return;
   }
@@ -2017,8 +2017,8 @@ static void ewlf_plan_repair(lftl_ctx_t*ctx){
     return;
   }
   st->pending = LFTL_REPAIR_SWITCH;
-  const bool certified = 0 != (L->flags & EWLF_UNIT_CERTIFIED);
-  if(!certified && (0 == (L->flags & EWLF_UNIT_PROVEN))){
+  const bool certified = 0 != (L->flags & LOG_UNIT_CERTIFIED);
+  if(!certified && (0 == (L->flags & LOG_UNIT_PROVEN))){
     st->stuck = 1; //step 1 needs a reserved pair and none is left
   } else if(!certified || (O->started < 0)){
     st->stuck = (0 == L->certs_free);
@@ -2036,16 +2036,16 @@ static void ewlf_plan_repair(lftl_ctx_t*ctx){
  * positions of the other unit when the live one is certified, and the free
  * positions of the live unit when it holds no proven entry.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static uint16_t ewlf_remaining_cuts(lftl_ctx_t*ctx){
-  const lftl_ewlf_state_t*const st = &ctx->ewlf;
-  const lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  const lftl_ewlf_log_unit_t*const O = &st->unit[1 - st->live];
-  const int n_positions = ewlf_n_positions(ctx);
-  const int n_regular = ewlf_n_regular(ctx);
+static uint16_t log_remaining_cuts(lftl_ctx_t*ctx){
+  const lftl_log_state_t*const st = &ctx->log;
+  const lftl_log_unit_t*const L = &st->unit[st->live];
+  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
+  const int n_positions = log_n_positions(ctx);
+  const int n_regular = log_n_regular(ctx);
   if(st->stuck) return 0;
-  const bool certified = 0 != (L->flags & EWLF_UNIT_CERTIFIED);
+  const bool certified = 0 != (L->flags & LOG_UNIT_CERTIFIED);
   uint32_t out = 0xFFFF;
   if(!certified || (O->started < 0)){
     if(L->certs_free < out) out = L->certs_free;
@@ -2054,9 +2054,9 @@ static uint16_t ewlf_remaining_cuts(lftl_ctx_t*ctx){
     const uint32_t free_positions = n_positions - 1 - O->started;
     if(free_positions < out) out = free_positions;
   }
-  if(0 == (L->flags & EWLF_UNIT_PROVEN)){
+  if(0 == (L->flags & LOG_UNIT_PROVEN)){
     uint32_t free_positions = 0;
-    if((0 == (L->flags & EWLF_UNIT_CLOSED)) && (L->started + 1 < n_regular)) free_positions += n_regular - (L->started + 1);
+    if((0 == (L->flags & LOG_UNIT_CLOSED)) && (L->started + 1 < n_regular)) free_positions += n_regular - (L->started + 1);
     const int first_reserved = (L->started + 1 > n_regular) ? (L->started + 1) : n_regular;
     if(first_reserved < n_positions) free_positions += n_positions - first_reserved;
     if(free_positions < out) out = free_positions;
@@ -2065,7 +2065,7 @@ static uint16_t ewlf_remaining_cuts(lftl_ctx_t*ctx){
 }
 
 /**
- * \brief Phase 1 of the scan of an EWLF area: read only.
+ * \brief Phase 1 of the scan of a small or a large area: read only.
  *
  * Reads both log units once, finds the live unit (the one of the higher
  * generation among those holding a valid entry) and the decision (its
@@ -2073,27 +2073,27 @@ static uint16_t ewlf_remaining_cuts(lftl_ctx_t*ctx){
  * place, and derives the pending repair. Programs and erases nothing.
  *
  * On return `ctx->data` is the current record's data when the decision can
- * be shown as it is, ::EWLF_PENDING_POINTER when a repair is pending. It is
+ * be shown as it is, ::LOG_PENDING_POINTER when a repair is pending. It is
  * left at ::LFTL_INVALID_POINTER when ::LFTL_ERROR_NO_VALID_VERSION is
  * raised: no valid entry anywhere, or a decision that names no record (a
  * cut first format, foreign content).
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_scan(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  ewlf_entry_t newest[2];
+static void log_scan(lftl_ctx_t*ctx){
+  lftl_log_state_t*const st = &ctx->log;
+  log_entry_t newest[2];
   memset(st,0,sizeof(*st));
-  for(unsigned int l=0;l<2;l++) ewlf_read_log_unit(ctx,l,&st->unit[l],&newest[l]);
+  for(unsigned int l=0;l<2;l++) log_read_unit(ctx,l,&st->unit[l],&newest[l]);
   const bool valid0 = st->unit[0].newest >= 0;
   const bool valid1 = st->unit[1].newest >= 0;
   if(!valid0 && !valid1) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
   if(valid0 && valid1){
-    st->live = ewlf_gen_newer(st->unit[1].gen,st->unit[0].gen) ? 1 : 0;
+    st->live = log_gen_newer(st->unit[1].gen,st->unit[0].gen) ? 1 : 0;
   } else {
     st->live = valid1 ? 1 : 0;
   }
-  const ewlf_entry_t*const d = &newest[st->live];
+  const log_entry_t*const d = &newest[st->live];
   if(lftl_is_large(ctx)){
     //the map was checked with the pair: what a large area needs is in the log
     st->d_unit = st->live;
@@ -2101,36 +2101,36 @@ static void ewlf_scan(lftl_ctx_t*ctx){
     st->version = d->version;
     st->rec_started = -2;
     st->head = large_map_entry(ctx,large_n_chunks(ctx));
-    ewlf_plan_repair(ctx);
-    ctx->data = (LFTL_REPAIR_NONE == st->pending) ? (void*)large_map(ctx) : EWLF_PENDING_POINTER;
+    log_plan_repair(ctx);
+    ctx->data = (LFTL_REPAIR_NONE == st->pending) ? (void*)large_map(ctx) : LOG_PENDING_POINTER;
     return;
   }
   //the record the decision names: always in place for an entry this
   //protocol wrote, its unit is never erased while an entry can name it
-  const uint8_t*const record = ewlf_record_addr(ctx,d->unit,d->pos);
+  const uint8_t*const record = small_record_addr(ctx,d->unit,d->pos);
   uint64_t buf[SIZE64(LFTL_WU_MAX_SIZE)];
-  nvm_read(ctx,ctx->nvm_props,buf,ewlf_record_meta(ctx,record),ewlf_meta_phy_size(ctx));
-  ewlf_meta_t meta;
-  ewlf_meta_from_bytes(&meta,(const uint8_t*)buf);
+  nvm_read(ctx,ctx->nvm_props,buf,small_record_meta(ctx,record),small_meta_phy_size(ctx));
+  small_meta_t meta;
+  small_meta_from_bytes(&meta,(const uint8_t*)buf);
   if(meta.version != d->version) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
-  uint64_t crc = ewlf_checksum_start(meta.version);
-  crc = ewlf_checksum_update(ctx,crc,ewlf_record_data(ctx,record),ctx->data_size);
-  if(ewlf_checksum_end(crc) != meta.checksum) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
+  uint64_t crc = data_checksum_start(meta.version);
+  crc = data_checksum_update(ctx,crc,small_record_data(ctx,record),ctx->data_size);
+  if(data_checksum_end(crc) != meta.checksum) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
   st->d_unit = d->unit;
   st->d_pos = d->pos;
   st->version = d->version;
   st->rec_started = -2;
-  ewlf_plan_repair(ctx);
-  ctx->data = (LFTL_REPAIR_NONE == st->pending) ? (void*)ewlf_record_data(ctx,record) : EWLF_PENDING_POINTER;
+  log_plan_repair(ctx);
+  ctx->data = (LFTL_REPAIR_NONE == st->pending) ? (void*)small_record_data(ctx,record) : LOG_PENDING_POINTER;
 }
 
 /**
  * \brief Report that the area has no room left to make a decision solid.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_stuck(lftl_ctx_t*ctx){
-  ctx->ewlf.stuck = 1;
+static void log_stuck(lftl_ctx_t*ctx){
+  ctx->log.stuck = 1;
   raise_error(ctx,LFTL_ERROR_STUCK);
 }
 
@@ -2143,7 +2143,7 @@ static void ewlf_stuck(lftl_ctx_t*ctx){
  * them counts as started and the next one is tried: nothing valued is ever
  * programmed over a word that was refused, and no word is retried.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param l Index of the log unit
  * \param lo First position of the range
  * \param hi Position after the last one of the range
@@ -2151,40 +2151,40 @@ static void ewlf_stuck(lftl_ctx_t*ctx){
  * \param entry Record and version of the entry
  * \returns false when the range has no position left
  */
-static bool ewlf_fresh_pair(lftl_ctx_t*ctx, unsigned int l, int lo, int hi, uint16_t gen, const ewlf_entry_t*entry){
-  lftl_ewlf_log_unit_t*const u = &ctx->ewlf.unit[l];
-  const uintptr_t flag_size = ewlf_flag_phy_size(ctx);
-  const uintptr_t entry_size = ewlf_entry_phy_size(ctx);
-  const uintptr_t pair_size = ewlf_pair_phy_size(ctx);
-  const int n_regular = ewlf_n_regular(ctx);
+static bool log_fresh_pair(lftl_ctx_t*ctx, unsigned int l, int lo, int hi, uint16_t gen, const log_entry_t*entry){
+  lftl_log_unit_t*const u = &ctx->log.unit[l];
+  const uintptr_t flag_size = log_flag_phy_size(ctx);
+  const uintptr_t entry_size = small_entry_phy_size(ctx);
+  const uintptr_t pair_size = log_pair_phy_size(ctx);
+  const int n_regular = log_n_regular(ctx);
   const bool large = lftl_is_large(ctx);
   uint64_t buf[SIZE64(LFTL_WU_MAX_SIZE)];
   memset(buf,0,sizeof(buf));
   if(!large){
-    ewlf_entry_t e = *entry;
+    log_entry_t e = *entry;
     e.gen = gen;
-    ewlf_entry_to_bytes(&e,(uint8_t*)buf);
+    small_entry_to_bytes(&e,(uint8_t*)buf);
   }
   for(int q = (u->started + 1 > lo) ? (u->started + 1) : lo; q < hi; q++){
-    uint8_t*const pair = ewlf_pair_addr(ctx,l,q);
+    uint8_t*const pair = log_pair_addr(ctx,l,q);
     //started from the first program on, whatever happens next
     u->started = q;
-    if(q >= n_regular) u->flags |= EWLF_UNIT_CLOSED;
-    if(!ewlf_try_zeros(ctx,pair)) continue;
+    if(q >= n_regular) u->flags |= LOG_UNIT_CLOSED;
+    if(!log_try_zeros(ctx,pair)) continue;
     if(large){
       if(!large_try_payload(ctx,pair,gen,entry)) continue;
     } else {
-      if(!ewlf_try_write(ctx,pair+flag_size,buf,entry_size)) continue;
+      if(!log_try_write(ctx,pair+flag_size,buf,entry_size)) continue;
     }
-    if(!ewlf_try_zeros(ctx,pair+pair_size-flag_size)) continue;
+    if(!log_try_zeros(ctx,pair+pair_size-flag_size)) continue;
     u->newest = q;
     u->gen = gen;
-    u->flags |= EWLF_UNIT_PROVEN | EWLF_UNIT_CONFIRMED;
+    u->flags |= LOG_UNIT_PROVEN | LOG_UNIT_CONFIRMED;
     if(large){
       //the decision is this pair from now on: same content as before for a
       //copy, the new map for an update
-      ctx->ewlf.d_unit = l;
-      ctx->ewlf.d_q = q;
+      ctx->log.d_unit = l;
+      ctx->log.d_q = q;
     }
     return true;
   }
@@ -2199,19 +2199,19 @@ static bool ewlf_fresh_pair(lftl_ctx_t*ctx, unsigned int l, int lo, int hi, uint
  * erased: a reading that differs from the scan's costs a word and decides
  * nothing.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \returns false when no certificate is left
  */
-static bool ewlf_fresh_cert(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  const unsigned int n_certs = ewlf_n_certs(ctx);
+static bool log_fresh_cert(lftl_ctx_t*ctx){
+  lftl_log_state_t*const st = &ctx->log;
+  lftl_log_unit_t*const L = &st->unit[st->live];
+  const unsigned int n_certs = log_n_certs(ctx);
   for(unsigned int i=0;i<n_certs;i++){
-    uint8_t*const cert = ewlf_cert_addr(ctx,st->live,i);
-    if(UNIT_ERASED != read_unit_state(ctx,cert,ewlf_flag_phy_size(ctx))) continue;
+    uint8_t*const cert = log_cert_addr(ctx,st->live,i);
+    if(UNIT_ERASED != read_unit_state(ctx,cert,log_flag_phy_size(ctx))) continue;
     if(L->certs_free) L->certs_free--;
-    if(ewlf_try_zeros(ctx,cert)){
-      L->flags |= EWLF_UNIT_CERTIFIED | EWLF_UNIT_CLOSED;
+    if(log_try_zeros(ctx,cert)){
+      L->flags |= LOG_UNIT_CERTIFIED | LOG_UNIT_CLOSED;
       return true;
     }
   }
@@ -2220,15 +2220,15 @@ static bool ewlf_fresh_cert(lftl_ctx_t*ctx){
 }
 
 /**
- * \brief The entry that copies the decision: its record for an EWLF area,
+ * \brief The entry that copies the decision: its record for a small area,
  * its map as it is for a large one.
  *
- * \param ctx Context of the EWLF or large area
+ * \param ctx Context of the small or large area
  * \param d Output: the entry
  * \param copy Storage for the description of the map, which `d` points to
  */
-static void ewlf_decision_entry(lftl_ctx_t*ctx, ewlf_entry_t*d, large_map_src_t*copy){
-  const lftl_ewlf_state_t*const st = &ctx->ewlf;
+static void log_decision_entry(lftl_ctx_t*ctx, log_entry_t*d, large_map_src_t*copy){
+  const lftl_log_state_t*const st = &ctx->log;
   d->gen = st->unit[st->live].gen;
   d->unit = st->d_unit;
   d->pos = st->d_pos;
@@ -2260,37 +2260,37 @@ static void ewlf_decision_entry(lftl_ctx_t*ctx, ewlf_entry_t*d, large_map_src_t*
  *
  * Raises ::LFTL_ERROR_STUCK when a reserve is exhausted.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param entry Record and version of the carry
  */
-static void ewlf_switch(lftl_ctx_t*ctx, const ewlf_entry_t*entry){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+static void log_switch(lftl_ctx_t*ctx, const log_entry_t*entry){
+  lftl_log_state_t*const st = &ctx->log;
   const unsigned int live = st->live;
   const unsigned int other = 1 - live;
-  lftl_ewlf_log_unit_t*const L = &st->unit[live];
-  lftl_ewlf_log_unit_t*const O = &st->unit[other];
-  const int n_positions = ewlf_n_positions(ctx);
-  const int n_regular = ewlf_n_regular(ctx);
+  lftl_log_unit_t*const L = &st->unit[live];
+  lftl_log_unit_t*const O = &st->unit[other];
+  const int n_positions = log_n_positions(ctx);
+  const int n_regular = log_n_regular(ctx);
   const uint16_t gen = (uint16_t)(L->gen + 1);
-  if((0 == (L->flags & (EWLF_UNIT_CERTIFIED | EWLF_UNIT_PROVEN)))){
-    ewlf_entry_t d;
+  if((0 == (L->flags & (LOG_UNIT_CERTIFIED | LOG_UNIT_PROVEN)))){
+    log_entry_t d;
     large_map_src_t copy;
-    ewlf_decision_entry(ctx,&d,&copy);
-    if(!ewlf_fresh_pair(ctx,live,n_regular,n_positions,L->gen,&d)) ewlf_stuck(ctx);
+    log_decision_entry(ctx,&d,&copy);
+    if(!log_fresh_pair(ctx,live,n_regular,n_positions,L->gen,&d)) log_stuck(ctx);
   }
-  if((0 == (L->flags & EWLF_UNIT_CERTIFIED)) || (O->started < 0)){
+  if((0 == (L->flags & LOG_UNIT_CERTIFIED)) || (O->started < 0)){
     //nothing this session can rely on entered the other unit. Checked
     //before the erase: without a certificate the erase would be for nothing
-    if(0 == L->certs_free) ewlf_stuck(ctx);
-    nvm_erase(ctx,ctx->nvm_props,ewlf_log_base(ctx,other),1);
+    if(0 == L->certs_free) log_stuck(ctx);
+    nvm_erase(ctx,ctx->nvm_props,log_unit_base(ctx,other),1);
     O->started = -1;
     O->newest = -1;
     O->gen = 0;
     O->flags = 0;
-    O->certs_free = ewlf_n_certs(ctx);
-    if(!ewlf_fresh_cert(ctx)) ewlf_stuck(ctx);
+    O->certs_free = log_n_certs(ctx);
+    if(!log_fresh_cert(ctx)) log_stuck(ctx);
   }
-  if(!ewlf_fresh_pair(ctx,other,0,n_positions,gen,entry)) ewlf_stuck(ctx);
+  if(!log_fresh_pair(ctx,other,0,n_positions,gen,entry)) log_stuck(ctx);
   st->live = other;
 }
 
@@ -2299,14 +2299,14 @@ static void ewlf_switch(lftl_ctx_t*ctx, const ewlf_entry_t*entry){
  * in the live unit when it is open and has a regular position left, else by
  * a switch.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  * \param entry Record and version to commit
  */
-static void ewlf_append(lftl_ctx_t*ctx, const ewlf_entry_t*entry){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  if((0 == (L->flags & EWLF_UNIT_CLOSED)) && ewlf_fresh_pair(ctx,st->live,0,ewlf_n_regular(ctx),L->gen,entry)) return;
-  ewlf_switch(ctx,entry);
+static void log_append(lftl_ctx_t*ctx, const log_entry_t*entry){
+  lftl_log_state_t*const st = &ctx->log;
+  lftl_log_unit_t*const L = &st->unit[st->live];
+  if((0 == (L->flags & LOG_UNIT_CLOSED)) && log_fresh_pair(ctx,st->live,0,log_n_regular(ctx),L->gen,entry)) return;
+  log_switch(ctx,entry);
 }
 
 /**
@@ -2320,62 +2320,62 @@ static void ewlf_append(lftl_ctx_t*ctx, const ewlf_entry_t*entry){
  * Once it returns the decision is solid, and nothing a power cut left can
  * outrank it at a later boot.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_bury(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  lftl_ewlf_log_unit_t*const L = &st->unit[st->live];
-  const int n_positions = ewlf_n_positions(ctx);
-  const int n_regular = ewlf_n_regular(ctx);
-  ewlf_entry_t d;
+static void log_bury(lftl_ctx_t*ctx){
+  lftl_log_state_t*const st = &ctx->log;
+  lftl_log_unit_t*const L = &st->unit[st->live];
+  const int n_positions = log_n_positions(ctx);
+  const int n_regular = log_n_regular(ctx);
+  log_entry_t d;
   large_map_src_t copy;
-  ewlf_decision_entry(ctx,&d,&copy);
-  if(ewlf_uncertain(st)){
-    ewlf_switch(ctx,&d);
+  log_decision_entry(ctx,&d,&copy);
+  if(log_uncertain(st)){
+    log_switch(ctx,&d);
     return;
   }
-  if((0 == (L->flags & EWLF_UNIT_CLOSED)) && ewlf_fresh_pair(ctx,st->live,0,n_regular,L->gen,&d)) return;
-  if(ewlf_fresh_pair(ctx,st->live,n_regular,n_positions,L->gen,&d)) return;
-  ewlf_switch(ctx,&d);
+  if((0 == (L->flags & LOG_UNIT_CLOSED)) && log_fresh_pair(ctx,st->live,0,n_regular,L->gen,&d)) return;
+  if(log_fresh_pair(ctx,st->live,n_regular,n_positions,L->gen,&d)) return;
+  log_switch(ctx,&d);
 }
 
 /**
- * \brief Phase 2 of the scan of an EWLF area: the pending repair.
+ * \brief Phase 2 of the scan of a small or a large area: the pending repair.
  *
  * Runs phase 1 first if nothing did since the reset. Programs only when a
  * repair is pending: the bury, from the readings of phase 1, after which
  * the decision is shown. Raises ::LFTL_ERROR_STUCK, before programming
  * anything, when phase 1 found no room for the repair.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_complete(lftl_ctx_t*ctx){
-  if(LFTL_INVALID_POINTER == ctx->data) ewlf_scan(ctx);
-  if(EWLF_PENDING_POINTER != ctx->data) return;
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+static void log_complete(lftl_ctx_t*ctx){
+  if(LFTL_INVALID_POINTER == ctx->data) log_scan(ctx);
+  if(LOG_PENDING_POINTER != ctx->data) return;
+  lftl_log_state_t*const st = &ctx->log;
   if(st->stuck) raise_error(ctx,LFTL_ERROR_STUCK);
-  ewlf_bury(ctx);
+  log_bury(ctx);
   st->pending = LFTL_REPAIR_NONE;
   if(lftl_is_large(ctx)){
     ctx->data = (void*)large_map(ctx);
   } else {
-    ctx->data = ewlf_record_data(ctx,ewlf_record_addr(ctx,st->d_unit,st->d_pos));
+    ctx->data = small_record_data(ctx,small_record_addr(ctx,st->d_unit,st->d_pos));
   }
 }
 
 /**
- * \brief Make sure an EWLF area can be read and written: scanned, and with
+ * \brief Make sure a small or a large area can be read and written: scanned, and with
  * no repair pending.
  *
  * Raises ::LFTL_ERROR_SCAN_PENDING when a repair is pending, so that the
  * application decides when it is done (::lftl_complete_scan), and
  * ::LFTL_ERROR_STUCK when that repair has no room.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small or large area
  */
-static void ewlf_require_ready(lftl_ctx_t*ctx){
-  if(LFTL_INVALID_POINTER == ctx->data) ewlf_scan(ctx);
-  if(EWLF_PENDING_POINTER == ctx->data) raise_error(ctx,ctx->ewlf.stuck ? LFTL_ERROR_STUCK : LFTL_ERROR_SCAN_PENDING);
+static void log_require_ready(lftl_ctx_t*ctx){
+  if(LFTL_INVALID_POINTER == ctx->data) log_scan(ctx);
+  if(LOG_PENDING_POINTER == ctx->data) raise_error(ctx,ctx->log.stuck ? LFTL_ERROR_STUCK : LFTL_ERROR_SCAN_PENDING);
 }
 
 /**
@@ -2460,7 +2460,7 @@ static uint64_t large_crc_phys(lftl_ctx_t*ctx, uint64_t crc, const uint8_t*addr,
  */
 static uint64_t large_crc_chunk(lftl_ctx_t*ctx, uint64_t crc, unsigned int i){
   const uint16_t u = large_map_entry(ctx,i);
-  if(LARGE_NO_UNIT == u) return ewlf_checksum_update_erased(crc,large_chunk_size(ctx,i));
+  if(LARGE_NO_UNIT == u) return data_checksum_update_erased(crc,large_chunk_size(ctx,i));
   return large_crc_phys(ctx,crc,large_unit_addr(ctx,u),large_chunk_size(ctx,i));
 }
 
@@ -2486,7 +2486,7 @@ static uint64_t large_data_crc(lftl_ctx_t*ctx){
  */
 static bool large_check(lftl_ctx_t*ctx){
   const bool sound = large_data_crc(ctx) == large_map_data_crc(ctx);
-  ctx->ewlf.data_check = sound ? 1 : 2;
+  ctx->log.data_check = sound ? 1 : 2;
   return sound;
 }
 
@@ -2497,8 +2497,8 @@ static bool large_check(lftl_ctx_t*ctx){
  * \param ctx Context of the large area, scanned
  */
 static void large_require_sound(lftl_ctx_t*ctx){
-  if(0 == ctx->ewlf.data_check) large_check(ctx);
-  if(2 == ctx->ewlf.data_check) raise_error(ctx,LFTL_ERROR_DATA_CHECKSUM);
+  if(0 == ctx->log.data_check) large_check(ctx);
+  if(2 == ctx->log.data_check) raise_error(ctx,LFTL_ERROR_DATA_CHECKSUM);
 }
 
 /**
@@ -2510,7 +2510,7 @@ static void large_require_sound(lftl_ctx_t*ctx){
  * \param ctx Context of the large area
  */
 static void large_scanned(lftl_ctx_t*ctx){
-  if(LFTL_INVALID_POINTER == ctx->data) ewlf_scan(ctx);
+  if(LFTL_INVALID_POINTER == ctx->data) log_scan(ctx);
 }
 
 /**
@@ -2530,11 +2530,11 @@ static void*translate_addr_std(lftl_ctx_t*ctx, const void*const nvm_addr, uintpt
   return (void*)((uintptr_t)ctx->data + offset);
 }
 /**
- * \brief Translate a logical address into a physical one, for an EWLF area.
+ * \brief Translate a logical address into a physical one, for a small area.
  *
  * Scans the area first if nothing did since the reset, and raises
  * ::LFTL_ERROR_SCAN_PENDING when the scan left a repair to do
- * (::ewlf_require_ready). The logical address space is the same shape as
+ * (::log_require_ready). The logical address space is the same shape as
  * for std areas -- `ctx->area` to `ctx->area+ctx->data_size` represents one
  * record's data -- only how `ctx->data` is located differs.
  *
@@ -2543,17 +2543,17 @@ static void*translate_addr_std(lftl_ctx_t*ctx, const void*const nvm_addr, uintpt
  * \param size Size in bytes of the access, used to validate the range
  * \returns The corresponding physical address within the current record's data
  */
-static void*translate_addr_ewlf(lftl_ctx_t*ctx, const void*const nvm_addr, uintptr_t size){
+static void*translate_addr_small(lftl_ctx_t*ctx, const void*const nvm_addr, uintptr_t size){
   check_in_data(ctx, nvm_addr, size);
-  ewlf_require_ready(ctx);
+  log_require_ready(ctx);
   const uintptr_t offset = (uintptr_t)nvm_addr - (uintptr_t)ctx->area;
   return (void*)((uintptr_t)ctx->data + offset);
 }
 /**
  * \brief Translate a logical address into a physical one.
  *
- * Dispatches to ::translate_addr_std or ::translate_addr_ewlf depending
- * on ::lftl_is_ewlf.
+ * Dispatches to ::translate_addr_std or ::translate_addr_small depending
+ * on ::lftl_is_small.
  *
  * \param ctx Context of the LFTL area
  * \param nvm_addr Logical address to translate
@@ -2561,8 +2561,8 @@ static void*translate_addr_ewlf(lftl_ctx_t*ctx, const void*const nvm_addr, uintp
  * \returns The corresponding physical address within the current slot
  */
 static void*translate_addr(lftl_ctx_t*ctx, const void*const nvm_addr, uintptr_t size){
-  if(lftl_is_ewlf(ctx)){
-    return translate_addr_ewlf(ctx,nvm_addr,size);
+  if(lftl_is_small(ctx)){
+    return translate_addr_small(ctx,nvm_addr,size);
   }
   return translate_addr_std(ctx,nvm_addr,size);
 }
@@ -2602,10 +2602,10 @@ static void check_src_phy_addr(lftl_ctx_t**src_ctx, const uint8_t**p_src_phy_add
       *src_ctx = ctx;
     }
   }else{
-    ctx = addr_to_area_ewlf(src_phy_addr);
+    ctx = addr_to_area_small(src_phy_addr);
     if(LFTL_INVALID_POINTER!=ctx){
       if(is_in_data(ctx,src_phy_addr)){ // src is in an LFTL area
-        *p_src_phy_addr = translate_addr_ewlf(ctx, (void*)src_phy_addr, size);
+        *p_src_phy_addr = translate_addr_small(ctx, (void*)src_phy_addr, size);
         *src_ctx = ctx;
       }
     }else{
@@ -2615,7 +2615,7 @@ static void check_src_phy_addr(lftl_ctx_t**src_ctx, const uint8_t**p_src_phy_add
         //and the source is read through its map (::src_read, ::src_copy).
         //Reading it uses its data: it is checked first
         check_in_data(ctx, src_phy_addr, size);
-        ewlf_require_ready(ctx);
+        log_require_ready(ctx);
         large_require_sound(ctx);
         *src_ctx = ctx;
       }
@@ -2683,7 +2683,7 @@ static void src_copy(lftl_ctx_t*dst_ctx, uint8_t*dst_phy_addr, lftl_ctx_t*src_ct
 }
 
 /**
- * \brief Update the checksum of an EWLF record with a source resolved by
+ * \brief Update the checksum of a small area's record with a source resolved by
  * ::check_src_phy_addr.
  *
  * \param src_ctx The context of the source
@@ -2710,7 +2710,7 @@ static uint64_t src_checksum_update(lftl_ctx_t*src_ctx, uint64_t crc, const uint
  * from `current_base` (the previous slot), then writes the new data from
  * `src_phy_addr`, taking care of write-unit alignment at both ends of the
  * range so that every physical write is a whole number of write units.
- * Used by both ::write_core and ::ewlf_update.
+ * Used by both ::write_core and ::small_update.
  *
  * \param dst_ctx Context of the target LFTL area
  * \param offset Byte offset of the write within the area's data
@@ -2893,14 +2893,14 @@ static void write_core(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*c
  * Read once per session for the unit of the current record; the positions
  * the session starts afterwards are tracked in the state.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  * \param unit Index of the data unit
  */
-static int ewlf_last_started_record(lftl_ctx_t*ctx, unsigned int unit){
-  const unsigned int records_per_unit = ewlf_records_per_unit(ctx);
+static int small_last_started_record(lftl_ctx_t*ctx, unsigned int unit){
+  const unsigned int records_per_unit = small_records_per_unit(ctx);
   int last = -1;
   for(unsigned int p=0;p<records_per_unit;p++){
-    if(UNIT_ERASED != read_unit_state(ctx,ewlf_record_addr(ctx,unit,p),ewlf_flag_phy_size(ctx))) last = p;
+    if(UNIT_ERASED != read_unit_state(ctx,small_record_addr(ctx,unit,p),log_flag_phy_size(ctx))) last = p;
   }
   return last;
 }
@@ -2909,15 +2909,15 @@ static int ewlf_last_started_record(lftl_ctx_t*ctx, unsigned int unit){
  * \brief The data unit the write order moves to after `unit`: the one below
  * it, wrapping from the lowest to the highest.
  *
- * \param ctx Context of the EWLF area
+ * \param ctx Context of the small area
  * \param unit Index of a data unit
  */
-static unsigned int ewlf_next_data_unit(lftl_ctx_t*ctx, unsigned int unit){
-  return (0 == unit) ? (ewlf_n_data_units(ctx) - 1) : (unit - 1);
+static unsigned int small_next_data_unit(lftl_ctx_t*ctx, unsigned int unit){
+  return (0 == unit) ? (area_n_data_units(ctx) - 1) : (unit - 1);
 }
 
 /**
- * \brief One update of an EWLF area (`update` of the model): a new record,
+ * \brief One update of a small area (`update` of the model): a new record,
  * then the entry that makes it current.
  *
  * 1. Room for the record: the first position of the current record's unit
@@ -2938,18 +2938,18 @@ static unsigned int ewlf_next_data_unit(lftl_ctx_t*ctx, unsigned int unit){
  * of its pair returned. A power cut before that leaves the next boot free
  * to make either version current, once and for all.
  *
- * \param dst_ctx Context of the target EWLF area
+ * \param dst_ctx Context of the target small area
  * \param dst_nvm_addr Destination logical address
  * \param src Source address (ignored when `write_data` is false)
  * \param size Size in bytes to write (ignored when `write_data` is false)
  * \param write_data Whether to write new data, or leave the record's data erased
  */
-static void ewlf_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size, bool write_data){
-  DEBUG_PRINTLN("ewlf_update(%p,%p,%p,%u,%u) entry",dst_ctx,dst_nvm_addr,src,size,write_data);
+static void small_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size, bool write_data){
+  DEBUG_PRINTLN("small_update(%p,%p,%p,%u,%u) entry",dst_ctx,dst_nvm_addr,src,size,write_data);
   //check the range as requested: once extended to whole write units, size could wrap around
   if(write_data) check_in_data(dst_ctx, dst_nvm_addr, size);
-  ewlf_require_ready(dst_ctx);
-  lftl_ewlf_state_t*const st = &dst_ctx->ewlf;
+  log_require_ready(dst_ctx);
+  lftl_log_state_t*const st = &dst_ctx->log;
   const uint32_t write_size = dst_ctx->nvm_props->write_size;
   const uintptr_t addr_misalignement = write_data ? ((uintptr_t)dst_nvm_addr % write_size) : 0;
   const uintptr_t dst_nvm_addr_aligned = (uintptr_t)dst_nvm_addr - addr_misalignement;
@@ -2972,10 +2972,10 @@ static void ewlf_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*
   if(write_data) check_src_phy_addr(&src_ctx,&src_phy_addr,size);
 
   //1. room for the record
-  const unsigned int records_per_unit = ewlf_records_per_unit(dst_ctx);
-  const unsigned int n_data_units = ewlf_n_data_units(dst_ctx);
+  const unsigned int records_per_unit = small_records_per_unit(dst_ctx);
+  const unsigned int n_data_units = area_n_data_units(dst_ctx);
   if(-2 == st->rec_started){
-    const int last = ewlf_last_started_record(dst_ctx,st->d_unit);
+    const int last = small_last_started_record(dst_ctx,st->d_unit);
     st->rec_started = (last < (int)st->d_pos) ? (int)st->d_pos : last;
   }
   unsigned int unit = st->d_unit;
@@ -2985,7 +2985,7 @@ static void ewlf_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*
     if(pos < records_per_unit){
       //started from the program on, accepted or not
       if(unit == st->d_unit) st->rec_started = pos;
-      if(ewlf_try_zeros(dst_ctx,ewlf_record_addr(dst_ctx,unit,pos))) break;
+      if(log_try_zeros(dst_ctx,small_record_addr(dst_ctx,unit,pos))) break;
       pos++;
       continue;
     }
@@ -2993,16 +2993,16 @@ static void ewlf_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*
     if(rollovers++ > n_data_units) raise_error(dst_ctx,LFTL_ERROR_LOW_LEVEL_WRITE | LFTL_NVM_STATUS_REFUSED);
     //rollover: nothing a later boot reads valid may outrank the decision
     //once a record is gone
-    if(!ewlf_top_solid(st)) ewlf_bury(dst_ctx);
-    unit = ewlf_next_data_unit(dst_ctx,unit);
-    if(unit == st->d_unit) unit = ewlf_next_data_unit(dst_ctx,unit);
+    if(!log_top_solid(st)) log_bury(dst_ctx);
+    unit = small_next_data_unit(dst_ctx,unit);
+    if(unit == st->d_unit) unit = small_next_data_unit(dst_ctx,unit);
     nvm_erase(dst_ctx,dst_ctx->nvm_props,((uint8_t*)dst_ctx->area) + unit*page_size(dst_ctx),1);
     pos = 0;
   }
 
   //2. the record
-  uint8_t*const new_record = ewlf_record_addr(dst_ctx,unit,pos);
-  uint8_t*const new_data = ewlf_record_data(dst_ctx,new_record);
+  uint8_t*const new_record = small_record_addr(dst_ctx,unit,pos);
+  uint8_t*const new_data = small_record_data(dst_ctx,new_record);
   if(write_data){
     write_src_phy_addr_to_dst_phy_addr(
       dst_ctx,
@@ -3020,64 +3020,64 @@ static void ewlf_update(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*
       0 // no transaction
     );
   }
-  ewlf_meta_t meta;
+  small_meta_t meta;
   meta.version = st->version + 1;
-  uint64_t crc = ewlf_checksum_start(meta.version);
+  uint64_t crc = data_checksum_start(meta.version);
   if(write_data){
     const uintptr_t first = (uintptr_t)dst_nvm_addr - (uintptr_t)dst_ctx->area;
-    crc = ewlf_checksum_update(dst_ctx,crc,current_data,first);
+    crc = data_checksum_update(dst_ctx,crc,current_data,first);
     crc = src_checksum_update(src_ctx,crc,src_phy_addr,size);
-    crc = ewlf_checksum_update(dst_ctx,crc,current_data+first+size,dst_ctx->data_size-first-size);
+    crc = data_checksum_update(dst_ctx,crc,current_data+first+size,dst_ctx->data_size-first-size);
   } else {
-    crc = ewlf_checksum_update_erased(crc,dst_ctx->data_size);
+    crc = data_checksum_update_erased(crc,dst_ctx->data_size);
   }
-  meta.checksum = ewlf_checksum_end(crc);
-  ewlf_write_meta(dst_ctx,new_record,&meta);
+  meta.checksum = data_checksum_end(crc);
+  small_write_meta(dst_ctx,new_record,&meta);
 
   //3. the commit
-  ewlf_entry_t entry;
+  log_entry_t entry;
   entry.gen = 0; //set by the pair
   entry.unit = unit;
   entry.pos = pos;
   entry.version = meta.version;
-  ewlf_append(dst_ctx,&entry);
+  log_append(dst_ctx,&entry);
   st->d_unit = unit;
   st->d_pos = pos;
   st->version = meta.version;
   st->rec_started = pos;
   st->stuck = 0;
   dst_ctx->data = new_data;
-  DEBUG_PRINTLN("ewlf_update exit");
+  DEBUG_PRINTLN("small_update exit");
 }
 
 /**
- * \brief Write to an EWLF area.
+ * \brief Write to a small area.
  *
- * EWLF areas never support transactions, so every write is immediate.
+ * Small areas never support transactions, so every write is immediate.
  *
- * \param dst_ctx Context of the target EWLF area
+ * \param dst_ctx Context of the target small area
  * \param dst_nvm_addr Destination logical address
  * \param src Source address
  * \param size Size in bytes to write
  */
-static void write_ewlf(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size){
-  ewlf_update(dst_ctx,dst_nvm_addr,src,size,true);
+static void write_small(lftl_ctx_t*dst_ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size){
+  small_update(dst_ctx,dst_nvm_addr,src,size,true);
 }
 
 /**
- * \brief Logically erase an EWLF area's data.
+ * \brief Logically erase a small area's data.
  *
  * An ordinary update whose record keeps its data in the erased state the
  * unit's erase left, so it reads back as erased.
  *
- * \param ctx Context of the target EWLF area
+ * \param ctx Context of the target small area
  */
-static void erase_ewlf(lftl_ctx_t*ctx){
-  ewlf_update(ctx,ctx->area,LFTL_INVALID_POINTER,0,false);
+static void erase_small(lftl_ctx_t*ctx){
+  small_update(ctx,ctx->area,LFTL_INVALID_POINTER,0,false);
 }
 
 /**
- * \brief Format an EWLF area.
+ * \brief Format a small area.
  *
  * Erases every erase unit, then writes the first record (version 1, its
  * data left erased) at the top of the highest data unit, and the pair that
@@ -3086,40 +3086,40 @@ static void erase_ewlf(lftl_ctx_t*ctx){
  * later boot may read differently (T4 of the flash page), so an area whose
  * format was cut must be formatted again before use.
  *
- * \param ctx Context of the target EWLF area
+ * \param ctx Context of the target small area
  */
-static void format_ewlf(lftl_ctx_t*ctx){
-  DEBUG_PRINTLN("format_ewlf entry");
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+static void format_small(lftl_ctx_t*ctx){
+  DEBUG_PRINTLN("format_small entry");
+  lftl_log_state_t*const st = &ctx->log;
   ctx->data = LFTL_INVALID_POINTER;
   nvm_erase(ctx,ctx->nvm_props,ctx->area, n_pages(ctx));
-  const unsigned int unit = ewlf_n_data_units(ctx) - 1;
-  uint8_t*const record_addr = ewlf_record_addr(ctx,unit,0);
-  pin_unit(ctx,record_addr,ewlf_flag_phy_size(ctx));
-  ewlf_meta_t meta;
+  const unsigned int unit = area_n_data_units(ctx) - 1;
+  uint8_t*const record_addr = small_record_addr(ctx,unit,0);
+  pin_unit(ctx,record_addr,log_flag_phy_size(ctx));
+  small_meta_t meta;
   meta.version = 1;
-  meta.checksum = ewlf_checksum_end(ewlf_checksum_update_erased(ewlf_checksum_start(meta.version),ctx->data_size));
-  ewlf_write_meta(ctx,record_addr,&meta);
+  meta.checksum = data_checksum_end(data_checksum_update_erased(data_checksum_start(meta.version),ctx->data_size));
+  small_write_meta(ctx,record_addr,&meta);
   memset(st,0,sizeof(*st));
   for(unsigned int l=0;l<2;l++){
     st->unit[l].started = -1;
     st->unit[l].newest = -1;
-    st->unit[l].certs_free = ewlf_n_certs(ctx);
+    st->unit[l].certs_free = log_n_certs(ctx);
   }
   st->live = 1;
   st->d_unit = unit;
   st->d_pos = 0;
   st->version = meta.version;
   st->rec_started = 0;
-  ewlf_entry_t entry;
+  log_entry_t entry;
   entry.gen = 1;
   entry.unit = unit;
   entry.pos = 0;
   entry.version = meta.version;
   //freshly erased cells: a refused program is a flash that does not work
-  if(!ewlf_fresh_pair(ctx,1,0,1,1,&entry)) raise_error(ctx,LFTL_ERROR_LOW_LEVEL_WRITE | LFTL_NVM_STATUS_REFUSED);
-  ctx->data = ewlf_record_data(ctx,record_addr);
-  DEBUG_PRINTLN("format_ewlf exit");
+  if(!log_fresh_pair(ctx,1,0,1,1,&entry)) raise_error(ctx,LFTL_ERROR_LOW_LEVEL_WRITE | LFTL_NVM_STATUS_REFUSED);
+  ctx->data = small_record_data(ctx,record_addr);
+  DEBUG_PRINTLN("format_small exit");
 }
 
 /**
@@ -3127,7 +3127,7 @@ static void format_ewlf(lftl_ctx_t*ctx){
  * the model, with one slot per unit): the first free unit after the head,
  * erased at that instant whatever it reads, since a unit that reads erased
  * may hold the remains of an erase a power cut interrupted (T4). The erase
- * is guarded as a rollover of an EWLF area is: nothing started in the log
+ * is guarded as a rollover of a small area is: nothing started in the log
  * may outrank the decision once a unit is erased (after a scan nothing
  * can: the check is defensive). Nothing is erased while a repair is
  * pending: the callers need an area that is ready.
@@ -3136,11 +3136,11 @@ static void format_ewlf(lftl_ctx_t*ctx){
  * \returns The unit, now the head
  */
 static uint16_t large_take_unit(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+  lftl_log_state_t*const st = &ctx->log;
   const uint16_t u = large_next_free(ctx,st->head);
   //the room was counted first: none free means a map naming the same unit twice
   if(LARGE_NO_UNIT == u) raise_error(ctx,LFTL_ERROR_LARGE_NO_SPACE);
-  if(!ewlf_top_solid(st)) ewlf_bury(ctx);
+  if(!log_top_solid(st)) log_bury(ctx);
   nvm_erase(ctx,ctx->nvm_props,large_unit_addr(ctx,u),1);
   st->head = u;
   return u;
@@ -3202,20 +3202,20 @@ static void large_write_chunk(lftl_ctx_t*ctx, unsigned int i, uint16_t u, uintpt
 
 /**
  * \brief Commit a new map of a large area: one pair, in the live log unit or
- * by a switch, after which the decision is that pair (::ewlf_fresh_pair).
+ * by a switch, after which the decision is that pair (::log_fresh_pair).
  *
  * \param ctx Context of the large area
  * \param m What the map holds
  */
 static void large_commit(lftl_ctx_t*ctx, const large_map_src_t*m){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
-  ewlf_entry_t entry;
+  lftl_log_state_t*const st = &ctx->log;
+  log_entry_t entry;
   entry.gen = 0; //set by the pair
   entry.unit = 0;
   entry.pos = 0;
   entry.version = st->version + 1;
   entry.map = m;
-  ewlf_append(ctx,&entry);
+  log_append(ctx,&entry);
   st->version = entry.version;
   st->stuck = 0;
   ctx->data = (void*)large_map(ctx);
@@ -3246,9 +3246,9 @@ static void large_commit(lftl_ctx_t*ctx, const large_map_src_t*m){
  */
 static void large_update(lftl_ctx_t*ctx, void*const dst_nvm_addr, const void*const src, uintptr_t size, bool write_data){
   if(write_data) check_in_data(ctx, dst_nvm_addr, size);
-  ewlf_require_ready(ctx);
+  log_require_ready(ctx);
   if(LFTL_INVALID_POINTER != ctx->transaction_tracker) raise_error(ctx,LFTL_ERROR_TRANSACTION_ONGOING);
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+  lftl_log_state_t*const st = &ctx->log;
   const uintptr_t chunk = page_size(ctx);
   const unsigned int n = large_n_chunks(ctx);
   const uintptr_t offset = write_data ? ((uintptr_t)dst_nvm_addr - (uintptr_t)ctx->area) : 0;
@@ -3280,9 +3280,9 @@ static void large_update(lftl_ctx_t*ctx, void*const dst_nvm_addr, const void*con
   }
   uint64_t data_crc;
   if(!write_data){
-    data_crc = ewlf_checksum_end(ewlf_checksum_update_erased(~(uint64_t)0,ctx->data_size));
+    data_crc = data_checksum_end(data_checksum_update_erased(~(uint64_t)0,ctx->data_size));
   } else if(fresh){
-    data_crc = ewlf_checksum_end(crc);
+    data_crc = data_checksum_end(crc);
   } else {
     const uintptr_t end = first*chunk;
     uintptr_t run_end = end;
@@ -3310,7 +3310,7 @@ static void large_update(lftl_ctx_t*ctx, void*const dst_nvm_addr, const void*con
  * \param tracker The caller's tracker, ::LFTL_TRANSACTION_TRACKER_SIZE bytes
  */
 static void large_txn_start(lftl_ctx_t*ctx, void*const tracker){
-  ewlf_require_ready(ctx);
+  log_require_ready(ctx);
   if(LFTL_INVALID_POINTER != ctx->transaction_tracker) raise_error(ctx,LFTL_ERROR_TRANSACTION_ONGOING);
   large_require_sound(ctx);
   //start tracking only once nothing can fail anymore
@@ -3350,7 +3350,7 @@ static void large_txn_write(lftl_ctx_t*ctx, void*const dst_nvm_addr, const void*
     if(0 != ((uintptr_t)dst_nvm_addr % write_size)) raise_error(ctx,LFTL_ERROR_BASE_MISALIGNED);
     if(0 != (size % write_size)) raise_error(ctx,LFTL_ERROR_SIZE_MISALIGNED);
   }
-  ewlf_require_ready(ctx);
+  log_require_ready(ctx);
   const uint8_t*src_addr = (const uint8_t*)src;
   lftl_ctx_t*src_ctx = ctx;
   check_src_phy_addr(&src_ctx,&src_addr,size);
@@ -3432,8 +3432,8 @@ static void large_txn_read(lftl_ctx_t*ctx, void*dst, uintptr_t offset, uintptr_t
  * \param ctx Context of the large area, with a transaction open
  */
 static void large_txn_commit(lftl_ctx_t*ctx){
-  ewlf_require_ready(ctx);
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+  log_require_ready(ctx);
+  lftl_log_state_t*const st = &ctx->log;
   const uint32_t write_size = ctx->nvm_props->write_size;
   const unsigned int n = large_n_chunks(ctx);
   const uintptr_t chunk = page_size(ctx);
@@ -3468,7 +3468,7 @@ static void large_txn_commit(lftl_ctx_t*ctx){
   if(touched == n){
     uint64_t crc = ~(uint64_t)0;
     for(unsigned int i=0;i<n;i++) crc = large_crc_phys(ctx,crc,large_unit_addr(ctx,large_get16(units+2*i)),large_chunk_size(ctx,i));
-    data_crc = ewlf_checksum_end(crc);
+    data_crc = data_checksum_end(crc);
   } else {
     uint64_t delta = 0;
     uintptr_t prev_end = 0;
@@ -3500,17 +3500,17 @@ static void large_txn_commit(lftl_ctx_t*ctx){
  * \param ctx Context of the large area
  */
 static void large_repair_checksum(lftl_ctx_t*ctx){
-  ewlf_require_ready(ctx);
+  log_require_ready(ctx);
   if(LFTL_INVALID_POINTER != ctx->transaction_tracker) raise_error(ctx,LFTL_ERROR_TRANSACTION_ONGOING);
   const uint64_t crc = large_data_crc(ctx);
   if(crc != large_map_data_crc(ctx)){
     large_map_src_t m;
     memset(&m,0,sizeof(m));
-    m.head = ctx->ewlf.head;
+    m.head = ctx->log.head;
     m.data_crc = crc;
     large_commit(ctx,&m);
   }
-  ctx->ewlf.data_check = 1;
+  ctx->log.data_check = 1;
 }
 
 /**
@@ -3518,12 +3518,12 @@ static void large_repair_checksum(lftl_ctx_t*ctx){
  *
  * Erases every erase unit, then writes the first pair at the first position
  * of log unit 1, generation 1, version 1: a map that names no unit, no head,
- * the checksum of erased data. Not anti-tearing, as for an EWLF area.
+ * the checksum of erased data. Not anti-tearing, as for a small area.
  *
  * \param ctx Context of the target large area
  */
 static void format_large(lftl_ctx_t*ctx){
-  lftl_ewlf_state_t*const st = &ctx->ewlf;
+  lftl_log_state_t*const st = &ctx->log;
   ctx->data = LFTL_INVALID_POINTER;
   ctx->transaction_tracker = LFTL_INVALID_POINTER;
   nvm_erase(ctx,ctx->nvm_props,ctx->area,n_pages(ctx));
@@ -3531,7 +3531,7 @@ static void format_large(lftl_ctx_t*ctx){
   for(unsigned int l=0;l<2;l++){
     st->unit[l].started = -1;
     st->unit[l].newest = -1;
-    st->unit[l].certs_free = ewlf_n_certs(ctx);
+    st->unit[l].certs_free = log_n_certs(ctx);
   }
   st->live = 1;
   st->version = 1;
@@ -3541,15 +3541,15 @@ static void format_large(lftl_ctx_t*ctx){
   memset(&m,0,sizeof(m));
   m.erased = true;
   m.head = LARGE_NO_UNIT;
-  m.data_crc = ewlf_checksum_end(ewlf_checksum_update_erased(~(uint64_t)0,ctx->data_size));
-  ewlf_entry_t entry;
+  m.data_crc = data_checksum_end(data_checksum_update_erased(~(uint64_t)0,ctx->data_size));
+  log_entry_t entry;
   entry.gen = 1;
   entry.unit = 0;
   entry.pos = 0;
   entry.version = 1;
   entry.map = &m;
   //freshly erased cells: a refused program is a flash that does not work
-  if(!ewlf_fresh_pair(ctx,1,0,1,1,&entry)) raise_error(ctx,LFTL_ERROR_LOW_LEVEL_WRITE | LFTL_NVM_STATUS_REFUSED);
+  if(!log_fresh_pair(ctx,1,0,1,1,&entry)) raise_error(ctx,LFTL_ERROR_LOW_LEVEL_WRITE | LFTL_NVM_STATUS_REFUSED);
   st->data_check = 1;
   ctx->data = (void*)large_map(ctx);
 }
@@ -3615,10 +3615,10 @@ static void erase(lftl_ctx_t*ctx, void*const dst_nvm_addr, uintptr_t size){
  * - the area is not whole erase units within its NVM,
  * - a regular area holds less than 2 slots, or its data is not whole write
  *   units (::lftl_transaction_commit copies whole write units only),
- * - an EWLF area has less than 2 data units on top of its 2 log units, or
+ * - a small area has less than 2 data units on top of its 2 log units, or
  *   more than 256 (an entry names a data unit on one byte), less than 2
  *   records fit in a data unit (a constraint the layout macro
- *   ::LFTL_AREA_EWLF asserts too), or a log unit has no room for its
+ *   ::LFTL_AREA_SMALL asserts too), or a log unit has no room for its
  *   certificates, its reserved pairs and 2 regular pairs;
  * - a large area has no data, a pool smaller than its chunks plus one unit
  *   (a constraint the layout macro ::LFTL_AREA_LARGE asserts too) or larger
@@ -3639,16 +3639,16 @@ static void check_config(lftl_ctx_t*ctx){
   const uintptr_t base = (uintptr_t)nvm_props->base;
   if((area < base) || (area - base > nvm_props->size) || (ctx->area_size > nvm_props->size - (area - base))) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   if((0 != (area - base) % erase_size) || (0 != ctx->area_size % erase_size)) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-  if(lftl_is_ewlf(ctx)){
-    if(n_pages(ctx) < LFTL_EWLF_LOG_UNITS + 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(ewlf_n_data_units(ctx) > 256) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(erase_size / ewlf_record_phy_size(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(ewlf_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+  if(lftl_is_small(ctx)){
+    if(n_pages(ctx) < LFTL_LOG_UNITS + 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(area_n_data_units(ctx) > 256) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(erase_size / small_record_phy_size(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(log_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   } else if(lftl_is_large(ctx)){
     if(0 == ctx->data_size) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(n_pages(ctx) < LFTL_EWLF_LOG_UNITS + large_n_chunks(ctx) + 1) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(n_pages(ctx) < LFTL_LOG_UNITS + large_n_chunks(ctx) + 1) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(large_n_pool(ctx) > LARGE_NO_UNIT) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(ewlf_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(log_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   } else {
     if(n_slots(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(0 != (ctx->data_size % write_size)) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);

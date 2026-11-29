@@ -9,13 +9,12 @@ Main features:
 - Anti-tearing is exhaustively tested via a dedicated emulator
 - Avoid fragmentation
 - Support transactions
-- Support high number of updates (see [EWLF areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-ewlf)): no rollback and no loss of data after any sequence of power cuts, a design checked by an exhaustive model checker (`test/ewlf-model`)
-- Data of many pages, with partial updates and transactions (see [large areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-large)): an update rewrites only the pages it touches, with the same guarantee as EWLF areas and a checksum of the whole data
+- Support high number of updates (see [small areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-small)): no rollback and no loss of data after any sequence of power cuts, a design checked by an exhaustive model checker (`test/log-model`)
+- Data of many pages, with partial updates and transactions (see [large areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-large)): an update rewrites only the pages it touches, with the same guarantee as small areas and a checksum of the whole data
 - Easily portable to new MCUs / new flash chips
 - [Documentation](https://lean-ftl.rtfd.io), [threat model](THREAT-MODEL.md) and [issue tracker](ISSUES.md) available
 - Bounded execution time: every operation's worst case follows from the configuration, and after the first access a write to a regular area costs the same whatever the NVM holds (see O5 in the [threat model](THREAT-MODEL.md))
-- The on-flash format of regular areas is unchanged since v0.1.0; the test suite reads areas written by v0.1.0 on every build (see [tests](https://lean-ftl.readthedocs.io/en/latest/tests.html)). The format of EWLF areas changed in v0.3.0 and in v0.4.0: an EWLF area written by an earlier version must be formatted again. Large areas are new in v0.5.0
-- Few requirements on the flash, stated in one page: [Flash requirements and assumptions](https://lean-ftl.readthedocs.io/en/latest/flash.html); regular areas do not depend on the erased value, EWLF and large areas need erased bytes to read 'FF'
+- Few requirements on the flash, stated in one page: [Flash requirements and assumptions](https://lean-ftl.readthedocs.io/en/latest/flash.html); regular areas do not depend on the erased value, small and large areas need erased bytes to read 'FF'
 
 The library is independent of any NVM controller, porting it to a new MCU means providing 3 simple "accessor" functions, and an error handler:
 - nvm_erase
@@ -69,37 +68,6 @@ Release package contains binaries for the following platforms:
 ## Documentation
 
 [Full user documentation](https://lean-ftl.rtfd.io) is hosted on readthedocs.
-
-## Concept
-
-### Definition
-- An `lftl_ctx_t` manages NVM updates of a single, monolithic, data referred as `data`.
-- In NVM, `data` is stored along a `meta_data` record to keep track of which copy of `data` is valid.
-- The number of NVM pages necessary to store `data` and `meta_data` is referred as a 'slot'.
-- At build time, a fixed area of NVM is allocated exclusively to one `lftl_ctx_t`.
-- The NVM area must be a multiple of the slot size. 
-
-### NVM update process
-1. The next slot is erased.
-2. New `data` is written to next slot in the NVM area of that context.
-3. New `meta_data` is written to next slot. From that point, the new `data` is the valid one.
-
-### Data access process
-The first time one `lftl_ctx_t` is used since reset, a search take place to identify the valid slot within the NVM area.
-The valid slot is the one which has the highest `version` and which pass the integrity check.
-The search only reads the NVM. How both kinds of areas work, update by update and after a power cut, is on the [Anti-tearing and wear leveling](https://lean-ftl.readthedocs.io/en/latest/design.html) page of the documentation.
-
-## Transaction API
-The concept outlined above assumes the application rewrite the entire `data` everytime.
-In practice, most application need to update some locations within `data`.
-The transaction API allows just that. It use a buffer in RAM to represent the write units which have been updated.
-1. The application call `lftl_transaction_start`, the buffer in RAM is initialized and the next slot is erased.
-2. The application call `lftl_transaction_write` one or more times: this write the new data directly in the next slot.
-3. The application call `lftl_transaction_commit`, then the other part of `data` are copied to the new slot and the `meta_data` is written.
-
-NOTES:
-- During a transaction, `lftl_basic_write` is not allowed.
-- During a transaction, `lftl_read` reads the current data. The new data is not read until it is commited.
 
 ## Developer info
 

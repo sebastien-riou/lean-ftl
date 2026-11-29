@@ -15,7 +15,7 @@
 - Erasing the next unit requires a pair at position >= 1 of the active unit whose confirm
   reads programmed: its entry is then solid and covers everything shown before. A full
   active unit without one is stuck, the accepted residual."""
-from ewlf_model import E, V, SOLID, ProgErr, ProtoError
+from log_model import E, V, SOLID, ProgErr, ProtoError
 
 
 class Stuck(ProtoError):

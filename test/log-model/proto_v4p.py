@@ -1,4 +1,4 @@
-"""EWLF v4, record-in-the-pair variant: the data lives in the log pair, no data units.
+"""Small areas, v4, record-in-the-pair variant: the data lives in the log pair, no data units.
 
 A position is four words programmed in this order, each after the previous returned: marker
 k (zeros), data d, meta m = (gen, version, cid), confirm c (zeros). An entry is valid when m
@@ -14,7 +14,7 @@ Negative controls: V4_KNOCKOUT=step1|bury|cert|empty, as for proto_v4.
 """
 import os
 
-from ewlf_model import E, V, SOLID, ProgErr, ProtoError
+from log_model import E, V, SOLID, ProgErr, ProtoError
 
 KNOCKOUT = os.environ.get('V4_KNOCKOUT', '')
 

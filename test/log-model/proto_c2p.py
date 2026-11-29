@@ -1,5 +1,5 @@
 """Chunked area, design c2, with the map in the pair: the pool layer of proto_c2.py, word for
-word, over the record-in-the-pair variant of the EWLF log (proto_v4p). The map is the data of
+word, over the record-in-the-pair variant of the small-area log (proto_v4p). The map is the data of
 the pair and the area has no map units: a pool and two log units.
 
 Geometry: chunks, pool units, slots per unit, two unused figures, then the regular pairs,

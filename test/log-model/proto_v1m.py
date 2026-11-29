@@ -2,7 +2,7 @@
 for the program over a weak entry that reads erased). Exposes holes 1 and 2."""
 import proto_v1
 from proto_v1 import Ctx, format as _format, entries, locate, scan as _scan, update as _update
-from ewlf_model import E, ProgErr, SOLID
+from log_model import E, ProgErr, SOLID
 
 
 def format(geo):

@@ -71,9 +71,9 @@ class Short(Exception):
 
 
 class Geometry:
-    def __init__(self, nchunks, np_, spu, nd=2, rpu=2, ppu=2, nres=2, nx=2):
+    def __init__(self, nchunks, np_, spu, nd=2, rpu=2, ppu=2, nres=2, nx=2, nl=2):
         self.nchunks, self.np, self.spu = nchunks, np_, spu
-        self.nd, self.rpu, self.nl, self.ppu, self.nres, self.nx = nd, rpu, 2, ppu, nres, nx
+        self.nd, self.rpu, self.nl, self.ppu, self.nres, self.nx = nd, rpu, nl, ppu, nres, nx
         self.fields = 'sd' if spu > 1 else 'd'
         self.addrs = []
         for u in range(np_):
@@ -86,7 +86,7 @@ class Geometry:
                     for f in 'sdm':
                         self.addrs.append(('D', u, p, f))
         if BACKEND in ('v4', 'v4p'):
-            for l in range(2):
+            for l in range(nl):
                 for q in range(ppu + nres):
                     for f in ('kec' if BACKEND == 'v4' else 'kdmc'):
                         self.addrs.append(('L', l, q, f))
@@ -155,7 +155,7 @@ class BeV4:
                     continue
             if not v4.top_solid(io, L, O):
                 U = v4.bury(io, geo, L, O)
-                L, O = U, (L if U is O else O)
+                L, O = v4.after_bury(io, geo, L, O, U)
             u = (u + 1) % geo.nd
             if u == b.rec[0]:
                 u = (u + 1) % geo.nd

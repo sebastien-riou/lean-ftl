@@ -9,12 +9,14 @@ decision D = newest valid entry of the live unit, the bury before showing, the s
 its reserved pair, erase and certificate, the stuck conditions. A bury or a carry copies the
 data (one word here; a cut inside a multi-word data field leaves m erased, the same reading).
 
-Geometry: nl,ppu,nres,nx (log units, always 2; regular positions; reserved; certificates).
-Negative controls: V4_KNOCKOUT=step1|bury|cert|empty, as for proto_v4.
+Geometry: nl,ppu,nres,nx (log units, 2 or more: a ring; regular positions; reserved;
+certificates). Negative controls and the ring's switches (V4_KNOCKOUT, V4_GENMOD, V4_CHECK):
+as for proto_v4, whose ring functions this module uses.
 """
 import os
 
 from log_model import E, V, SOLID, ProgErr, ProtoError
+from proto_v4 import gen_next, gen_unit, elect, ring_other, probe
 
 KNOCKOUT = os.environ.get('V4_KNOCKOUT', '')
 
@@ -25,7 +27,7 @@ class Stuck(ProtoError):
 
 class Geometry:
     def __init__(self, nl, ppu, nres=1, nx=1):
-        assert nl == 2
+        assert nl >= 2
         self.nl, self.ppu, self.nres, self.nx = nl, ppu, nres, nx
         self.nd = self.rpu = 0
         self.addrs = []
@@ -68,7 +70,7 @@ class Unit:
                 if q >= geo.ppu:
                     self.closed = True
             m = r['m']
-            if m[0] == V and m[1][1] % 2 == l and r['d'] == (V, m[1][3]):
+            if m[0] == V and gen_unit(geo, m[1][1]) == l and r['d'] == (V, m[1][3]):
                 self.entries.append((q, m[1][1], m[1][2:]))
                 if r['c'][0] != E:
                     self.proven = True
@@ -85,12 +87,12 @@ class Unit:
 
 
 def live(io, geo):
-    units = [Unit(io, geo, l) for l in range(2)]
+    units = [Unit(io, geo, l) for l in range(geo.nl)]
     cands = [u for u in units if u.gen is not None]
     if not cands:
         raise ProtoError('no valid entry in any log unit')
-    L = max(cands, key=lambda u: u.gen)
-    return L, units[1 - L.l]
+    L = elect(cands)
+    return L, ring_other(geo, L, units)
 
 
 def prog_pair(io, l, q, gen, entry):
@@ -129,7 +131,7 @@ def fresh_cert(io, geo, L):
 
 
 def switch(io, geo, L, O, entry):
-    gen = L.gen + 1
+    gen = gen_next(L.gen)
     if not L.certified and not L.proven and KNOCKOUT != 'step1':
         if fresh_pair(io, L, geo.ppu, geo.ppu + geo.nres, L.gen, L.entries[-1][2]) is None:
             raise Stuck('reserved pairs exhausted')
@@ -150,12 +152,12 @@ def append(io, geo, L, O, entry):
 
 def top_solid(io, L, O):
     q = L.entries[-1][0]
-    return L.confirmed(io, q) and L.started == q and not O.uncertain(L)
+    return L.confirmed(io, q) and L.started == q and not probe(L, O).uncertain(L)
 
 
 def bury(io, geo, L, O):
     entry = L.entries[-1][2]
-    if O.uncertain(L):
+    if probe(L, O).uncertain(L):
         return switch(io, geo, L, O, entry)
     if not L.closed and fresh_pair(io, L, 0, geo.ppu, L.gen, entry) is not None:
         return L

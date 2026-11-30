@@ -33,11 +33,12 @@ first over boots, and checks each shown version against the oracle:
 
 Usage: log_model.py --protocol NAME [--cuts N] [--boots N] [--app N] [--strict]
        [--geometry nd,rpu,nl,ppu] [--ignore stuck,...] [--clean-boot] [--weak-erased]
-       [--mem-mb N]
+       [--mem-mb N] [--warmup N]
        (NAME loads proto_NAME.py; the last line prints the highest acknowledged write;
        the process is capped at --mem-mb, 1500 by default: run one check at a time)
 """
 import argparse
+import hashlib
 import importlib
 import os
 import sys
@@ -330,13 +331,31 @@ class Found(Exception):
         self.path, self.violation = path, violation
 
 
+def warm_up(proto, geo, n, strict, ignore):
+    """n sessions of a scan and one update, without any cut: the flash is solid throughout, so
+    each session has one choice, its update count. The state the exploration starts from
+    (--warmup), e.g. every log unit of a ring holding a generation."""
+    flash, orc, path = proto.format(geo), Oracle(), []
+    for _ in range(n):
+        ch = Chooser([1])
+        r = run_session(proto, geo, flash, 0, ch, 1, orc.next_cid)
+        path.append(list(r.log))
+        violation, orc = judge(r, orc, strict, ignore, True, False)
+        if violation or ch.trace != [(1, 2)] or [w[1] for w in r.writes] != ['returned']:
+            raise Found(path, violation or 'warm-up')
+        flash = r.flash
+    return flash, orc, path
+
+
 def explore(proto, geo, max_cuts, max_boots, app_max, strict, stats, ignore=(),
-            clean_boot=False):
-    flash0 = proto.format(geo)
+            clean_boot=False, warmup=0):
+    flash0, orc0, path0 = warm_up(proto, geo, warmup, strict, ignore)
     visited = {}
 
     def dfs(flash, orc, cuts, boots, path, prev_clean):
-        key = (flash, orc.key(strict), cuts, prev_clean)
+        # a 128-bit digest of the state, not the state: a tenth of the memory
+        key = hashlib.blake2b(repr((flash, orc.key(strict), cuts, prev_clean)).encode(),
+                              digest_size=16).digest()
         remaining = max_boots - boots
         if visited.get(key, -1) >= remaining:
             return
@@ -352,7 +371,7 @@ def explore(proto, geo, max_cuts, max_boots, app_max, strict, stats, ignore=(),
             dfs(r.flash, orc2, cuts + r.cuts_used, boots + 1, path + [list(r.log)],
                 r.cuts_used == 0)
 
-    dfs(flash0, Oracle(), 0, 0, [], True)
+    dfs(flash0, orc0, 0, 0, path0, True)
     stats['states'] = len(visited)
 
 
@@ -370,6 +389,8 @@ def main():
                     help='a scan after an uncut session must not program nor erase')
     ap.add_argument('--weak-erased', action='store_true',
                     help='a cut erase leaves the erased words weak too (off: they stay erased)')
+    ap.add_argument('--warmup', type=int, default=0,
+                    help='uncut sessions of one update each before the exploration starts')
     ap.add_argument('--mem-mb', type=int, default=1500,
                     help='address-space limit of this process in MB (0: none)')
     a = ap.parse_args()
@@ -387,10 +408,11 @@ def main():
     print(f'protocol {a.protocol}: cuts<={a.cuts} boots<={a.boots} app<={a.app} '
           f'geometry {a.geometry}{" strict" if a.strict else ""}'
           f'{" clean-boot" if a.clean_boot else ""}'
-          f'{" ignore " + a.ignore if a.ignore else ""}')
+          f'{" ignore " + a.ignore if a.ignore else ""}'
+          f'{" warmup " + str(a.warmup) if a.warmup else ""}')
     try:
         explore(proto, geo, a.cuts, a.boots, a.app, a.strict, stats,
-                tuple(x for x in a.ignore.split(',') if x), a.clean_boot)
+                tuple(x for x in a.ignore.split(',') if x), a.clean_boot, a.warmup)
     except Found as f:
         print(f'VIOLATION: {f.violation}')
         for b, log in enumerate(f.path, 1):

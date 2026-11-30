@@ -53,8 +53,72 @@ import os
 from log_model import E, V, SOLID, ProgErr, ProtoError
 
 # negative controls for the model-check table: V4_KNOCKOUT=step1 (no reserved pair before
-# erasing O), bury (no bury at boot), cert (no certificate), empty (no erase of an empty O)
+# erasing O), bury (no bury at boot), cert (no certificate), empty (no erase of an empty O);
+# for a ring, prev (O is the unit before the live one) and prevread (only its uncertainty is)
 KNOCKOUT = os.environ.get('V4_KNOCKOUT', '')
+
+
+# A ring of nl log units (nl = 2 is the pair of the format v0.4.0, unchanged): generation g lives
+# in unit g mod nl, and the other unit O of the pair design is the unit after the live one, N.
+# V4_GENMOD=W keeps generations modulo W and compares them as the C compares its 16-bit ones
+# (W must be a multiple of nl); V4_CHECK=noconsult replaces N by a Blind unit while the live unit
+# is uncertified, which fails the run if anything consults it: the C keeps no reading of N then.
+GENMOD = int(os.environ.get('V4_GENMOD', '0'))
+CHECK = os.environ.get('V4_CHECK', '')
+
+
+def gen_next(g):
+    return (g + 1) % GENMOD if GENMOD else g + 1
+
+
+def gen_unit(geo, g):
+    return g % geo.nl
+
+
+def newer(a, b):
+    """a comes after b by less than half the range of generations: (int16_t)(a - b) > 0."""
+    return 0 < (a - b) % GENMOD < GENMOD // 2
+
+
+def elect(cands):
+    """The live unit: the one whose valid generation is the newest."""
+    if not GENMOD:
+        return max(cands, key=lambda u: u.gen)
+    best = cands[0]
+    for u in cands[1:]:
+        if newer(u.gen, best.gen):
+            best = u
+    return best
+
+
+class Blind:
+    """N while the live unit is uncertified (V4_CHECK=noconsult): any field not set by an erase
+    of it raises, and so does asking whether it is uncertain under a certified live unit."""
+
+    def __init__(self, l):
+        self.l = l
+
+    def uncertain(self, L):
+        if L.certified:
+            raise AssertionError(f'unit {self.l} consulted under a certified live unit')
+        return False
+
+    def __getattr__(self, name):
+        raise AssertionError(f'unit {self.l} consulted while the live unit is uncertified ({name})')
+
+
+def ring_other(geo, L, units):
+    """O of the pair design: the unit after L (V4_KNOCKOUT=prev: the unit before it)."""
+    O = units[(L.l + (-1 if KNOCKOUT == 'prev' else 1)) % geo.nl]
+    L.prev = units[(L.l - 1) % geo.nl]
+    if 'noconsult' in CHECK and not L.certified:
+        return Blind(O.l)
+    return O
+
+
+def probe(L, O):
+    """The unit whose uncertainty decides (V4_KNOCKOUT=prevread: the unit before L)."""
+    return getattr(L, 'prev', O) if KNOCKOUT == 'prevread' else O
 
 
 class Stuck(ProtoError):
@@ -63,7 +127,7 @@ class Stuck(ProtoError):
 
 class Geometry:
     def __init__(self, nd, rpu, nl, ppu, nres=1, nx=1):
-        assert nl == 2
+        assert nl >= 2
         self.nd, self.rpu, self.nl, self.ppu, self.nres, self.nx = nd, rpu, nl, ppu, nres, nx
         self.addrs = []
         for u in range(nd):
@@ -112,7 +176,7 @@ class Unit:
                 if q >= geo.ppu:
                     self.closed = True
             e = r['e']
-            if e[0] == V and e[1][1] % 2 == l:
+            if e[0] == V and gen_unit(geo, e[1][1]) == l:
                 self.entries.append((q, e[1][1], e[1][2:]))
                 if r['c'][0] != E:
                     self.proven = True
@@ -132,12 +196,12 @@ class Unit:
 
 
 def live(io, geo):
-    units = [Unit(io, geo, l) for l in range(2)]
+    units = [Unit(io, geo, l) for l in range(geo.nl)]
     cands = [u for u in units if u.gen is not None]
     if not cands:
         raise ProtoError('no valid entry in any log unit')
-    L = max(cands, key=lambda u: u.gen)
-    return L, units[1 - L.l]
+    L = elect(cands)
+    return L, ring_other(geo, L, units)
 
 
 def prog_pair(io, l, q, gen, entry):
@@ -178,7 +242,7 @@ def fresh_cert(io, geo, L):
 
 def switch(io, geo, L, O, entry):
     """Opens generation L.gen + 1 in O with entry as its first entry; returns O."""
-    gen = L.gen + 1
+    gen = gen_next(L.gen)
     if not L.certified and not L.proven and KNOCKOUT != 'step1':
         if fresh_pair(io, L, geo.ppu, geo.ppu + geo.nres, L.gen, L.entries[-1][2]) is None:
             raise Stuck('reserved pairs exhausted')
@@ -209,20 +273,30 @@ def append(io, geo, L, O, entry):
 
 def top_solid(io, L, O):
     q = L.entries[-1][0]
-    return L.confirmed(io, q) and L.started == q and not O.uncertain(L)
+    return L.confirmed(io, q) and L.started == q and not probe(L, O).uncertain(L)
 
 
 def bury(io, geo, L, O):
     """Re-commits D above every started position of both units; returns the unit holding
     the new copy of D."""
     entry = L.entries[-1][2]
-    if O.uncertain(L):
+    if probe(L, O).uncertain(L):
         return switch(io, geo, L, O, entry)
     if not L.closed and fresh_pair(io, L, 0, geo.ppu, L.gen, entry) is not None:
         return L
     if fresh_pair(io, L, geo.ppu, geo.ppu + geo.nres, L.gen, entry) is not None:
         return L
     return switch(io, geo, L, O, entry)
+
+
+def after_bury(io, geo, L, O, U):
+    """The live unit and its O after a bury that returned U (U is O when it switched)."""
+    if geo.nl == 2:
+        return U, (L if U is O else O)
+    if U is O:
+        # every word of the log was read by this session's live(): no new reading here
+        return U, ring_other(geo, U, [U if l == U.l else Unit(io, geo, l) for l in range(geo.nl)])
+    return U, O
 
 
 def located(io, entry):
@@ -260,7 +334,7 @@ def update(io, geo, ctx, cid):
         # rollover: nothing a later boot reads valid may outrank D once its record is gone
         if not top_solid(io, L, O):
             U = bury(io, geo, L, O)
-            L, O = U, (L if U is O else O)
+            L, O = after_bury(io, geo, L, O, U)
         u = (u + 1) % geo.nd
         if u == ctx.rec[0]:
             u = (u + 1) % geo.nd

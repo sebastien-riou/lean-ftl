@@ -264,7 +264,7 @@ of a chain is never proven, and the design is arranged so that nothing depends o
 Layout
 ^^^^^^
 
-The data units come first, then the two log units:
+The data units come first, then the ``M`` log units, a ring:
 
 .. graphviz::
    :align: center
@@ -273,7 +273,7 @@ The data units come first, then the two log units:
      graph [pad="0.05" margin="0"];
      node [shape=plaintext fontname="Helvetica" fontsize=11];
      d [label=<
-       <table border="0" cellborder="0" cellspacing="0" cellpadding="0"><tr><td colspan="9" align="left"><b>one area</b>, N data units and 2 log units</td></tr><tr><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">D0<br/><font point-size="9">records</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">D(N-1)<br/><font point-size="9">records</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L0<br/><font point-size="9">pairs</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L1<br/><font point-size="9">pairs</font></td></tr></table></td></tr><tr><td align="left"><font point-size="9">area base</font></td><td colspan="8"></td></tr></table>>];
+       <table border="0" cellborder="0" cellspacing="0" cellpadding="0"><tr><td colspan="11" align="left"><b>one area</b>, N data units and M log units</td></tr><tr><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">D0<br/><font point-size="9">records</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">D(N-1)<br/><font point-size="9">records</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L0<br/><font point-size="9">pairs</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L(M-1)<br/><font point-size="9">pairs</font></td></tr></table></td></tr><tr><td align="left"><font point-size="9">area base</font></td><td colspan="10"></td></tr></table>>];
    }
 
 A *record* is a start marker, the data, then a meta field; the second row gives the size of each
@@ -320,8 +320,8 @@ previous one returned:
   boot: a word of zeros never reads as anything but zeros, in part or in full, or erased;
 - the *entry* names a record: the 16-bit generation of its log unit, the data unit and the
   position of the record, one byte each, the record's 32-bit version, then the CRC-64/NVME of
-  those 8 bytes, little endian. An entry is *valid* when its CRC verifies, its generation has the
-  parity of its log unit, and it names a position that exists;
+  those 8 bytes, little endian. An entry is *valid* when its CRC verifies, its generation lives
+  in its log unit (below), and it names a position that exists;
 - the *confirm*, after the entry returned: a confirm that reads all zeros proves the entry solid,
   by the chain proof, and the entry is then *proven*. All zeros, not any programmed bit: on flash
   with ECC an erased line with two flipped bits goes undetected (T5), so a few programmed bits in
@@ -340,19 +340,26 @@ then ``X`` *certificates*, one write unit each, programmed to all zeros:
        <table border="0" cellborder="1" cellspacing="0" cellpadding="6"><tr><td border="0" colspan="9" align="left"><b>one log unit</b></td></tr><tr><td width="64" height="36">pair 0</td><td width="28">...</td><td width="64">pair P-1</td><td width="64" bgcolor="#dbeafe">pair P</td><td width="28" bgcolor="#dbeafe">...</td><td width="72" bgcolor="#dbeafe">pair P+R-1</td><td width="56" bgcolor="#fef3c7">cert 0</td><td width="28" bgcolor="#fef3c7">...</td><td width="64" bgcolor="#fef3c7">cert X-1</td></tr><tr><td border="0" colspan="3"><font point-size="9">regular: the application's updates</font></td><td border="0" colspan="3"><font point-size="9">reserved: the repairs and the switches</font></td><td border="0" colspan="3"><font point-size="9">certificates</font></td></tr><tr><td border="0" align="left" colspan="9"><font point-size="9">unit base</font></td></tr></table>>];
    }
 
-- generation ``g`` of the log lives in log unit ``g mod 2``. Generations are compared as
-  successors modulo 2\ :sup:`16`: the two units always hold adjacent generations;
+- generation ``g`` of the log lives in log unit ``g mod M``, and each log switch opens the next
+  generation in the next unit, wrapping from the last to the first: the log is a ring. ``N``, the
+  unit after the live unit ``L``, holds the oldest generation, and ``P``, the unit before it, the
+  previous one. Generations are compared as successors modulo 2\ :sup:`16`: the units hold
+  generations at most ``M`` - 1 apart, and ``M`` is a power of two, so that the unit of a
+  generation does not change when its 16 bits wrap;
 - regular pairs take the application's updates. Reserved pairs are never taken by an update's
   ordinary commit: they serve the scan's repairs and the switches, so that a full unit still has
   room to make a decision solid;
-- a certificate of a log unit, once it reads all zeros, means: *the erase of the other log unit
+- a certificate of a log unit, once it reads all zeros, means: *the erase of the next log unit
   returned in the session that programmed this word, and content of the next generation may have
-  entered the other unit since*. An interrupted erase cannot be seen from inside the erased unit
+  entered the next unit since*. An interrupted erase cannot be seen from inside the erased unit
   (T4), so that information is kept outside it.
 
 ``R`` is :c:macro:`LFTL_LOG_RESERVED_PAIRS`, 8, a build-time constant. ``X`` is a parameter of
 the area, the ``log_certificates`` member of :c:type:`lftl_ctx_t`, with
-:c:macro:`LFTL_LOG_CERTIFICATES`, 32, for the areas that leave it at zero. Both are part of the
+:c:macro:`LFTL_LOG_CERTIFICATES`, 32, for the areas that leave it at zero. ``M`` is the
+``log_units`` member, a power of two from 2 to :c:macro:`LFTL_LOG_UNITS_MAX`, 128, given to
+:c:macro:`LFTL_AREA_SMALL_RING`, with :c:macro:`LFTL_LOG_UNITS`, 2, for the areas that leave it
+at zero: the format of small areas up to v0.5.1, unchanged. All three are part of the
 on-flash format of the area, like the data size: nothing on the flash records them, and an area
 whose value changes must be formatted again. ``P`` follows: what the certificates and the
 reserved pairs leave. On the STM32U5, 16-byte write units and 8 KB erase units, a pair is 48
@@ -364,7 +371,7 @@ Format
 
 :c:func:`lftl_format` erases every unit of the area, writes the record of version 1 at the top
 of the highest data unit, its data left erased, then the pair that names it at the first position
-of log unit 1, generation 1. Log unit 0 stays erased. It is not protected against a power cut, as
+of log unit 1, generation 1. The other log units stay erased. It is not protected against a power cut, as
 for regular areas: a cut in its erase leaves cells that a later boot may read differently (T4),
 so an area whose format was cut must be formatted again before use.
 
@@ -376,8 +383,8 @@ Scan
 The scan reads; it programs and erases nothing. It runs once, at the first call that needs the
 area after a reset: :c:func:`lftl_scan_status`, :c:func:`lftl_complete_scan`,
 :c:func:`lftl_read_unproven`, a read or a write. Registration reads nothing: an area is
-registered before it is formatted. Every word of both log units is read once, and from that one
-reading:
+registered before it is formatted. Every word of every log unit is read once, in one pass, and
+from that one reading:
 
 .. list-table::
    :header-rows: 1
@@ -388,7 +395,7 @@ reading:
    * - started position
      - a pair position where any byte reads programmed
    * - valid entry
-     - its CRC verifies, its generation has the parity of the unit, the position it names exists
+     - its CRC verifies, its generation modulo ``M`` is the unit, the position it names exists
    * - proven entry
      - valid, and its confirm reads all zeros
    * - closed unit
@@ -397,18 +404,22 @@ reading:
    * - certified unit
      - one of its certificates reads all zeros
    * - live unit ``L``
-     - the unit of the higher generation among those holding a valid entry; ``O`` is the other
+     - the unit of the newest generation among those holding a valid entry; ``N`` is the unit
+       after it, ``P`` the unit before it
    * - decision ``D``
      - the newest valid entry of ``L``: the one at the highest position
-   * - ``O`` is uncertain
-     - ``L`` is certified, ``O`` has a started position and no valid entry: a first entry of the
+   * - ``N`` is uncertain
+     - ``L`` is certified, ``N`` has a started position and no valid entry: a first entry of the
        next generation, possibly weak, may be there
    * - the top is solid
-     - ``D`` is proven, nothing is started above it in ``L``, and ``O`` is not uncertain
+     - ``D`` is proven, nothing is started above it in ``L``, and ``N`` is not uncertain
 
-The certificates of ``O`` are never read as certificates: they belong to its previous life.
-Without a certificate of ``L`` nothing entered ``O`` since its erase, and what ``O`` reads is not
-consulted. ``D`` is the newest *valid* entry, not the newest proven one, on purpose: a weak
+The certificates of ``N`` are never read as certificates: they belong to its previous life.
+Without a certificate of ``L`` nothing entered ``N`` since its erase, and what ``N`` reads is not
+consulted. The units other than ``L`` and ``N`` hold older generations, entries a boot reads
+valid as long as their unit is not erased; they take part in the election, which they lose, and
+nothing else: the scan keeps the readings of ``L`` and ``N`` only, so its state does not grow
+with ``M``. ``D`` is the newest *valid* entry, not the newest proven one, on purpose: a weak
 confirm that read all zeros at one boot may have shown that entry, and a later boot that reads it
 erased must not fall back to the entry before it.
 
@@ -427,7 +438,7 @@ Then:
 decides when the flash is written. It *buries* ``D``: it programs a copy of ``D`` above every
 started position, by the first of these that applies:
 
-- when ``O`` is uncertain, a pair in ``O`` above its started positions, of the next generation,
+- when ``N`` is uncertain, a pair in ``N`` above its started positions, of the next generation,
   without erasing: a copy in ``L`` would leave a possible entry of the next generation above it;
 - a regular pair of ``L``, when ``L`` is open and has one;
 - a reserved pair of ``L``;
@@ -493,23 +504,26 @@ Log switch
 ^^^^^^^^^^
 
 When the live unit ``L``, of generation ``g``, has no position left for an entry, the session
-that needs one, an update or a repair, opens generation ``g+1`` in ``O``, with that entry as its
+that needs one, an update or a repair, opens generation ``g+1`` in ``N``, with that entry as its
 first one:
 
 1. when no certificate of ``L`` reads all zeros and ``L`` holds no proven entry: a reserved pair
-   of ``L`` copying ``D`` first, so that a solid decision exists outside ``O`` before ``O`` is
-   erased. The previous life of ``O`` may hold the only proven one;
-2. when no certificate of ``L`` reads all zeros, or ``O`` has no started position: ``O`` is
+   of ``L`` copying ``D`` first, so that a solid decision exists outside ``N`` before ``N`` is
+   erased. With two log units ``N`` is ``P``, whose previous life may hold the only proven
+   decision: the erase would lose it. With more, ``P`` keeps an older decision, which a later
+   boot that reads the entries of ``L`` invalid elects again: without the copy, the model checker
+   finds a write shown after an older version was;
+2. when no certificate of ``L`` reads all zeros, or ``N`` has no started position: ``N`` is
    erased, whatever it reads, then a fresh certificate of ``L`` is programmed, both seen
    returning in this session;
-3. the entry goes to the first position of ``O`` above its started ones.
+3. the entry goes to the first position of ``N`` above its started ones.
 
 Content thus enters a log unit only after an erase that returned in the same session and a
 certificate that session saw return, or above a word that entered that way. Without the
 certificate a boot could not tell a first entry of generation ``g+1``, possibly weak, from what an
-interrupted erase left of the previous life of ``O``, and would have to choose between erasing
-``O``, where an interrupted erase lets that weak entry come back later above the live content,
-and writing into ``O``, into cells an interrupted erase may have left weak. The second case of
+interrupted erase left of the previous life of ``N``, and would have to choose between erasing
+``N``, where an interrupted erase lets that weak entry come back later above the live content,
+and writing into ``N``, into cells an interrupted erase may have left weak. The second case of
 step 2 covers a certificate that reads all zeros but is weak: the session cannot know, and an
 erase and a certificate it sees return cost one erase of a unit that holds nothing.
 
@@ -527,7 +541,9 @@ Why there is no rollback and no loss
 3. *What an interrupted erase leaves is neither elected nor written into.* A log unit whose
    certificate does not read all zeros is erased again before use, which is safe since nothing
    entered it; what it holds of its previous life is of a lower generation than the live one.
-4. *Erasing a log unit destroys nothing elected.* ``O`` is erased only when nothing entered it,
+   The units of the ring other than ``L`` and ``N`` are not erased, nor written into, until they
+   are ``N`` in their turn; their generations are older than ``L``'s.
+4. *Erasing a log unit destroys nothing elected.* ``N`` is erased only when nothing entered it,
    and then only once ``L`` holds a proven entry, or when it has no started position.
 5. *Erasing a data unit destroys nothing elected.* The unit of the current record is never
    erased, and a data unit is erased only in a session whose scan left ``D`` solid above
@@ -560,22 +576,22 @@ What the next boot makes of a cut, by the word it lands in:
    * - the erase of a data unit
      - what is left of its records, which no entry names
      - erased again before its first record
-   * - the erase of ``O``
+   * - the erase of ``N``
      - what is left of its previous life, of a lower generation
      - erased again before use
    * - a certificate, or the entry right after it
-     - ``O`` erased and empty, or started under a certificate
+     - ``N`` erased and empty, or started under a certificate
      - erased again with a new certificate, or the entry above the started position
 
 Wear leveling
 ^^^^^^^^^^^^^
 
 Each data unit is erased once per ``N`` x ``K`` updates, ``K`` records per unit and ``N`` data
-units, and each log unit once per 2 x ``P`` updates. The wear leveling factor of the area is the
-smaller of the two, and :c:macro:`LFTL_AREA_SMALL` sizes the data units so that ``N`` x ``K``
+units, and each log unit once per ``M`` x ``P`` updates. The wear leveling factor of the area is
+the smaller of the two, and :c:macro:`LFTL_AREA_SMALL` sizes the data units so that ``N`` x ``K``
 reaches the factor asked for. For short data the log is the limit: on the STM32U5 with the
 defaults, 2 x ``P`` is 304, about 3 million updates at 10 000 erase cycles, whatever the number
-of data units. The old records of a unit stay physically readable until the write order comes
+of data units; a ring of 8 log units makes it 1216, about 12 million. The old records of a unit stay physically readable until the write order comes
 back to it (T1.8 of the threat model); nothing reads them through the API.
 
 What an update and a boot cost on the STM32U5, 128 us per write unit programmed, an erase of
@@ -616,8 +632,9 @@ What an update and a boot cost on the STM32U5, 128 us per write unit programmed,
      - 2.5 ms
      - 2.5 ms
 
-The scan reads the two log units, 16 KB, and checks one record, whatever the size of the area: a
-fraction of a millisecond, estimated, not measured.
+The scan reads the ``M`` log units, 16 KB with two, and checks one record, whatever the size of
+the area: a fraction of a millisecond with two log units, estimated, not measured, and ``M`` / 2
+times that with ``M``.
 
 Limitations
 ^^^^^^^^^^^
@@ -625,7 +642,8 @@ Limitations
 - one area holds one data of fixed size, and every update writes all of it;
 - no transactions: :c:func:`lftl_transaction_start` raises
   :c:macro:`LFTL_ERROR_SMALL_TRANSACTION_UNSUPPORTED`;
-- two erase units of every area are its log, and the area needs two data units at least;
+- ``M`` erase units of every area are its log, two at least, and the area needs two data units at
+  least;
 - after a reset, an application that reads or writes the area without calling
   :c:func:`lftl_complete_scan` first gets :c:macro:`LFTL_ERROR_SCAN_PENDING` when the last
   session was cut;
@@ -665,7 +683,7 @@ small area needs: R6 and R9 of the flash page.
 Layout
 ^^^^^^
 
-The pool units come first, then the two log units:
+The pool units come first, then the ``M`` log units, as for a small area:
 
 .. graphviz::
    :align: center
@@ -674,7 +692,7 @@ The pool units come first, then the two log units:
      graph [pad="0.05" margin="0"];
      node [shape=plaintext fontname="Helvetica" fontsize=11];
      d [label=<
-       <table border="0" cellborder="0" cellspacing="0" cellpadding="0"><tr><td colspan="9" align="left"><b>one area</b>, U pool units and 2 log units</td></tr><tr><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">P0<br/><font point-size="9">one chunk</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">P(U-1)<br/><font point-size="9">one chunk</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L0<br/><font point-size="9">pairs</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L1<br/><font point-size="9">pairs</font></td></tr></table></td></tr><tr><td align="left"><font point-size="9">area base</font></td><td colspan="8"></td></tr></table>>];
+       <table border="0" cellborder="0" cellspacing="0" cellpadding="0"><tr><td colspan="11" align="left"><b>one area</b>, U pool units and M log units</td></tr><tr><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">P0<br/><font point-size="9">one chunk</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">P(U-1)<br/><font point-size="9">one chunk</font></td></tr></table></td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L0<br/><font point-size="9">pairs</font></td></tr></table></td><td border="0" width="16"></td><td>...</td><td border="0" width="16"></td><td><table border="0" cellborder="1" cellspacing="0" cellpadding="5"><tr><td width="90" height="36">L(M-1)<br/><font point-size="9">pairs</font></td></tr></table></td></tr><tr><td align="left"><font point-size="9">area base</font></td><td colspan="10"></td></tr></table>>];
    }
 
 A pair of the log is four parts; the second row gives the size of each, the last one the order
@@ -804,7 +822,7 @@ commit, so its size is bounded by the free units of the pool.
 Scan
 ^^^^
 
-The scan is that of a small area: both log units read once, the decision is the newest valid pair
+The scan is that of a small area: every log unit read once, the decision is the newest valid pair
 of the live unit, a pair being valid when the CRC of its meta field verifies over the map and the
 meta field and every unit the map names exists. The pool is not read. The repair, when the scan
 leaves one pending, copies a map, never data: the chunks of the map the decision names are intact,
@@ -857,10 +875,11 @@ On the STM32U5A5, for data of 64 KB less 48 bytes, the best case of a regular ar
      - 480 KB
    * - Updates the log endures
      - 10 000 per slot
-     - 1.76 million, fewer as the map grows: 320 000 for 1 MB
+     - 1.76 million with two log units, fewer as the map grows: 320 000 for 1 MB; ``M`` / 2
+       times that with ``M`` log units
    * - First access after a reset
      - the checksum of half the slots on average
-     - 16 KB of log; the check of the data apart, 13 ms
+     - 16 KB of log with two log units; the check of the data apart, 13 ms
    * - After a power cut
      - the old or the new version; a rollback by one version in the cases of
        :ref:`design-residual`
@@ -869,8 +888,9 @@ On the STM32U5A5, for data of 64 KB less 48 bytes, the best case of a regular ar
 An update of the whole data takes the same time within 1 %: the pair costs 10 ms, and the checksum
 of the data 6 ms less than the CRC-32 of a regular area. With the bitwise CRC-64 of
 ``LFTL_CRC64_BITWISE`` (see :ref:`design-common`) the three times of a large area are 580 ms,
-78 ms and 43 ms. The log limits the commits: with its
-two units, 500 000 commits hold up to 83 chunks, 664 KB on the STM32U5.
+78 ms and 43 ms. The log limits the commits, ``M`` x ``P`` x endurance: with
+two log units, 500 000 commits hold up to 83 chunks, 664 KB on the STM32U5; a ring of
+``M`` units multiplies the commits by ``M`` / 2 for the same map.
 
 .. _design-without-pinning:
 
@@ -1041,7 +1061,7 @@ The stuck state of small and large areas
 
 The one state in which a small area refuses to proceed, :c:macro:`LFTL_ERROR_STUCK`. It is a
 state of the log, so it is the same for a large area, whose pairs are larger and fewer: the
-positions of ``O`` below are about 120 for a small map. It has
+positions of ``N`` below are about 120 for a small map. It has
 two faces:
 
 - *at an update*: the log switch finds no certificate, no reserved pair or no position left. The
@@ -1070,8 +1090,8 @@ inside a particular program:
        reading erased
      - 256 us
      - ``X``, 32 by default
-   * - the positions of ``O``
-     - a cut in the first entry of a switch, ``O`` then holding a started position
+   * - the positions of ``N``
+     - a cut in the first entry of a switch, ``N`` then holding a started position
      - 384 us
      - ``P`` + ``R``, 160
    * - the reserved pairs of ``L``
@@ -1081,7 +1101,7 @@ inside a particular program:
      - ``P`` + ``R``, 160
 
 The certificates are the smallest reserve, and each attempt on them is preceded by an erase of
-``O``. A brown-out that recurs at a fixed point of a switch, on marginal power, is the realistic
+``N``. A brown-out that recurs at a fixed point of a switch, on marginal power, is the realistic
 way there, and ``X`` should be sized for it: 64 certificates cost about 1 KB of each log unit on
 the STM32U5. The attempts need not be consecutive boots: a boot that does not switch neither
 burns a word nor gives one back. What ends the count is a switch that returns: the new live unit
@@ -1093,7 +1113,7 @@ of three counts taken from the scan's reading of the log, every word that does n
 counting as burnt:
 
 - the certificates of ``L`` that read erased, when the next switch from ``L`` needs one;
-- when ``L`` is certified, the positions of ``O`` above its started ones;
+- when ``L`` is certified, the positions of ``N`` above its started ones;
 - when ``L`` holds no proven entry, the free positions of ``L``.
 
 Outside a bad episode it is the number of free certificates, and it is back to ``X`` after a
@@ -1122,6 +1142,22 @@ within 3 cuts: without the reserved pair of a switch a loss, without the repair 
 rollback, without the certificates or without the erase of an empty certified unit a write shown
 after an older version was. The checker proves the absence of counter-examples within its bounds
 and under its model, nothing more.
+
+**The ring of log units.** The models take any number of log units. With two they do what they
+did, state for state and session for session. The ring was checked with 3 log units, the
+smallest ring where ``N`` is not ``P`` (the library takes powers of two only), and with 4,
+from cold and from states where every unit already holds a generation (``--warmup``): no
+violation up to 3 power cuts and 6 boots, with one or two updates per session, 453 million
+sessions for the largest run; for a large area (``proto_c2p.py`` with 3 log units), none with 2
+cuts and 5 boots, 13.6 million sessions; with the generations kept modulo 16 and compared as the
+library compares its 16 bits, none across the wrap. Each rule of the ring, removed alone, gives
+a violation within 3 cuts: ``N`` taken as the unit before ``L``, a rollback; only the
+uncertainty of ``N`` read from the unit before ``L``, a write shown after an older version was;
+the reserved pair of step 1 of a switch, the same; generations modulo a number that is not a
+multiple of ``M``, a rollback. A check fails a run if anything consults ``N`` while ``L`` is
+not certified: none does, which is why the scan keeps the readings of ``L`` and ``N`` only. The
+stuck state shows up after as many cuts as certificates, as with two log units. The runs at 4
+cuts and 8 boots were not repeated for the ring.
 
 **Two properties of the flash the design rests on**, beyond T1 to T5:
 

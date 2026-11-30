@@ -628,16 +628,16 @@ def tables(writes):
 # --- large areas: one chunk per erase unit, the map in the pair, a CRC-64 of the data
 
 class Large:
-    """A large area of data bytes: the pool, then two log units whose pairs hold the map
-    (2 bytes per chunk, the head unit, the CRC-64 of the data)."""
+    """A large area of data bytes: the pool, then m log units, a ring, whose pairs hold the
+    map (2 bytes per chunk, the head unit, the CRC-64 of the data)."""
 
-    def __init__(self, t, data):
-        self.t, self.data = t, data
+    def __init__(self, t, data, m=2):
+        self.t, self.data, self.m = t, data, m
         self.n = ceil_div(data, t.page)
         self.map = 2 * self.n + 2 + 8
         self.pair_words = ceil_div(self.map, t.wu) + 3
         self.pairs = (t.page // t.wu - t.certs) // self.pair_words - t.reserved
-        self.commits = 2 * t.endurance * self.pairs
+        self.commits = m * t.endurance * self.pairs
         self.tracker = ceil_div(ceil_div(data, t.wu), 8) + 2 * self.n
 
     def commit_ms(self):
@@ -656,10 +656,10 @@ class Large:
 
     def area_units(self, kmax, writes, k, static):
         wear = int(static + writes * k / self.t.endurance + 0.999999)
-        return max(self.n + kmax, wear) + 2
+        return max(self.n + kmax, wear) + self.m
 
 
-def large_tables(writes):
+def large_tables(writes, m=2):
     t = Target()
     def size(pages):
         b = pages * t.page
@@ -671,7 +671,7 @@ def large_tables(writes):
     print(f'target: page {t.page} B, write unit {t.wu} B, {t.prog_us:.0f} us per write unit, '
           f'{t.erase_ms} ms per erase, CRC-64 {t.crc64_us} us per byte, CRC-32 '
           f'{t.crc32_us} us per byte (estimates), {t.endurance} erase cycles, {t.certs} '
-          f'certificates, {t.reserved} reserved pairs')
+          f'certificates, {t.reserved} reserved pairs, {m} log units')
     print('data sizes: whole pages less 48 bytes, the best case of a regular area')
     print('\nLayout, time and wear of the log')
     print('| Data | Chunks | Map | Pair | Regular pairs per log unit | Commits the log endures | '
@@ -680,7 +680,7 @@ def large_tables(writes):
     print('|---|---|---|---|---|---|---|---|---|---|---|')
     for pages in (1, 2, 4, 8, 16, 32, 64, 83, 128, 256):
         data = pages * t.page - 48
-        L = Large(t, data)
+        L = Large(t, data, m)
         np_, ns, tot, ms = regular(t, data, 1)
         print(f'| {size(pages)} | {L.n} | {L.map} B | {L.pair_words * t.wu} B | {L.pairs} | '
               f'{commits(L.commits)} | {L.update_ms(1):.1f} ms | {secs(L.update_ms(L.n))} | '
@@ -691,7 +691,7 @@ def large_tables(writes):
     print('|---|---|---|---|---|---|---|')
     for pages in (1, 2, 4, 8, 16, 32, 64):
         data = pages * t.page - 48
-        L = Large(t, data)
+        L = Large(t, data, m)
         np_, ns, tot, ms = regular(t, data, writes)
         cells = [kb(L.area_units(L.n, writes, k, 0 if k >= L.n else L.n), t)
                  for k in (1, min(2, L.n), L.n)]
@@ -707,6 +707,8 @@ def main():
     ap.add_argument('--compare', action='store_true')
     ap.add_argument('--tables', action='store_true')
     ap.add_argument('--large', action='store_true', help='the tables of LARGE.md')
+    ap.add_argument('--log-units', type=int, default=2,
+                    help='--large: log units of the area, a power of two (2: the pair)')
     ap.add_argument('--less', type=int, default=0, help='--suite: units under the rule')
     ap.add_argument('--writes', type=int, default=500000, help='--tables: writes over life')
     ap.add_argument('--crc64-us', type=float, default=CRC64_US,
@@ -735,7 +737,7 @@ def main():
         resource.setrlimit(resource.RLIMIT_CPU, (a.cpu_s, a.cpu_s))
     CRC64_US = a.crc64_us
     if a.large:
-        return large_tables(a.writes)
+        return large_tables(a.writes, a.log_units)
     if a.tables:
         return tables(a.writes)
     if a.suite:

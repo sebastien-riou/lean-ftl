@@ -189,7 +189,7 @@ around them. *lean-ftl* therefore never trusts a unit because it reads erased: a
 erases the next slot before every write, and a rollover of a small area erases the unit it enters right
 before its first record is programmed, whatever that unit reads, and never on the strength of a
 flag written earlier. A log unit of a small area is written only in the session that erased it,
-or under a certificate that session left in the other log unit; a pool unit of a large area is
+or under a certificate that session left in the log unit before it; a pool unit of a large area is
 erased when the head enters it, whatever it reads. Small and large areas assume one thing that
 T4 does not say: an interrupted erase of cells that were already erased leaves them erased. It
 held in 40 interrupted erases out of 40 on one STM32U5A5 (:ref:`design-small-checked`).

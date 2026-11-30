@@ -1353,6 +1353,8 @@ void aligned_misuse_test(){
 }
 
 //A bad configuration is refused at registration, and the area is not linked
+static void scratch_small(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_units, uintptr_t data_size);
+#define SCRATCH_UNITS (sizeof(nvm.scratch_pages)/(LFTL_PAGE_SIZE))
 void bad_config_test(){
   DEBUG_PRINTLN(__func__);
   lftl_nvm_props_t props = nvm_props3;
@@ -1378,6 +1380,22 @@ void bad_config_test(){
   RESET_BAD_CTX();
   bad.area_size = props.erase_size;
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&bad));
+  //log units that are not a power of two from 2 to LFTL_LOG_UNITS_MAX, on the
+  //scratch pages, which have room for any of them; then a ring of 8 that
+  //leaves a single data unit
+  {
+    lftl_nvm_props_t ring_props;
+    lftl_ctx_t ring;
+    static const uint8_t bad_log_units[] = {1,3,6,12,255};
+    for(volatile unsigned int i=0;i<sizeof(bad_log_units);i++){
+      scratch_small(&ring,&ring_props,SCRATCH_UNITS,8);
+      ring.log_units = bad_log_units[i];
+      EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&ring));
+    }
+    scratch_small(&ring,&ring_props,8+1,8);
+    ring.log_units = 8;
+    EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_small(&ring));
+  }
   //less than 2 slots
   RESET_BAD_CTX();
   bad.data_size = props.erase_size;
@@ -1443,7 +1461,6 @@ static uint8_t area_checked_nvm_read(void* dst, const void*const src_nvm_addr, u
 //--- Small areas the tests build themselves, over the scratch pages: an
 //unregistered context and its own NVM properties, which a test may give
 //counting or failing callbacks
-#define SCRATCH_UNITS (sizeof(nvm.scratch_pages)/(LFTL_PAGE_SIZE))
 static void scratch_small(lftl_ctx_t*ctx, lftl_nvm_props_t*props, unsigned int n_units, uintptr_t data_size){
   if(n_units > SCRATCH_UNITS) throw_exception(INTERNAL_ERROR_CORRUPT);
   *props = nvm_props;
@@ -1465,7 +1482,7 @@ static void small_reset(lftl_ctx_t*ctx){
 
 //The layout of a small area (EWLF.md), computed here from the context alone,
 //independently of the library: data units of records (start marker, data,
-//meta field) from their top down, then 2 log units of pairs (marker, entry,
+//meta field) from their top down, then the log units of pairs (marker, entry,
 //confirm) from their base up, regular then reserved, then certificates
 typedef struct {
   uintptr_t flag_size;
@@ -1476,6 +1493,7 @@ typedef struct {
   uintptr_t record_size;
   uintptr_t erase_size;
   unsigned int n_data_units;
+  unsigned int n_log_units;
   unsigned int records_per_unit;
   unsigned int n_positions;
   unsigned int n_regular;
@@ -1491,13 +1509,20 @@ static small_layout_t small_layout(const lftl_ctx_t*ctx){
   l.data_phy_size = LFTL_ROUND_UP(ctx->data_size,write_size);
   l.record_size = l.flag_size + l.data_phy_size + l.meta_size;
   l.erase_size = ctx->nvm_props->erase_size;
-  l.n_data_units = ctx->area_size / l.erase_size - LFTL_LOG_UNITS;
+  l.n_log_units = ctx->log_units ? ctx->log_units : LFTL_LOG_UNITS;
+  l.n_data_units = ctx->area_size / l.erase_size - l.n_log_units;
   l.records_per_unit = l.erase_size / l.record_size;
   if(l.records_per_unit > 256) l.records_per_unit = 256;
   l.n_certs = ctx->log_certificates ? ctx->log_certificates : LFTL_LOG_CERTIFICATES;
   l.n_positions = (l.erase_size - l.n_certs*l.flag_size) / l.pair_size;
   l.n_regular = l.n_positions - LFTL_LOG_RESERVED_PAIRS;
   return l;
+}
+//what the library keeps of the live log unit's reading (slot `l & 1` of the state)
+#define LIVE_READING(ctx) (&(ctx)->log.unit[(ctx)->log.live & 1])
+//the log unit after `log`: where the generation after its own goes
+static unsigned int small_next_log(const small_layout_t*l, unsigned int log){
+  return (log + 1) % l->n_log_units;
 }
 static uint8_t*small_raw_record(const lftl_ctx_t*ctx, const small_layout_t*l, unsigned int unit, unsigned int pos){
   return (uint8_t*)ctx->area + (unit+1)*l->erase_size - (pos+1)*l->record_size;
@@ -1563,7 +1588,7 @@ static void small_raw_update(const lftl_ctx_t*ctx, const uint8_t*d, small_raw_st
   const lftl_log_state_t*const st = &ctx->log;
   const unsigned int log = st->live;
   const unsigned int pos = st->d_pos + 1;
-  const unsigned int q = st->unit[log].started + 1;
+  const unsigned int q = LIVE_READING(ctx)->started + 1;
   const uint32_t version = st->version + 1;
   if((pos >= l.records_per_unit) || (q >= l.n_regular) || (ctx->data_size != l.data_phy_size)) throw_exception(INTERNAL_ERROR_CORRUPT); //test assumption
   uint8_t*const record = small_raw_record(ctx,&l,st->d_unit,pos);
@@ -1584,7 +1609,7 @@ static void small_raw_update(const lftl_ctx_t*ctx, const uint8_t*d, small_raw_st
   raw_write(pair,zeros,l.flag_size);
   if(SMALL_RAW_PAIR_MARKER == state) return;
   uint8_t entry[l.entry_size];
-  test_small_entry(entry,l.entry_size,st->unit[log].gen,st->d_unit,pos,version);
+  test_small_entry(entry,l.entry_size,LIVE_READING(ctx)->gen,st->d_unit,pos,version);
   if(wrong_entry_crc || (SMALL_RAW_ENTRY_GARBAGE == state)) entry[15] ^= 1;
   raw_write(small_raw_entry(&l,pair),entry,l.entry_size);
   if((SMALL_RAW_ENTRY_GARBAGE == state) || (SMALL_RAW_ENTRY == state)) return;
@@ -1593,8 +1618,12 @@ static void small_raw_update(const lftl_ctx_t*ctx, const uint8_t*d, small_raw_st
 
 //callbacks that count what an operation programs and erases
 static unsigned int counted_erases = 0;
+//erases counted per unit of the scratch pages
+static unsigned int scratch_unit_erases[SCRATCH_UNITS];
 static uint8_t counting_nvm_erase(void*base_address, unsigned int n_pages){
   counted_erases++;
+  const uintptr_t first = ((uintptr_t)base_address - (uintptr_t)nvm.scratch_pages) / LFTL_PAGE_SIZE;
+  for(unsigned int i=0;i<n_pages;i++) if(first + i < SCRATCH_UNITS) scratch_unit_erases[first + i]++;
   return nvm_erase(base_address,n_pages);
 }
 static unsigned int counted_writes = 0;
@@ -1617,10 +1646,11 @@ static uint8_t counting_nvm_write(void*dst_nvm_addr, const void*const src, uintp
 //writes are refused and the unproven read returns the version the repair
 //then makes current; the repair is one pair; the boots after it find
 //nothing to do.
-static void small_log_states_test_core(small_raw_state_t state){
+static void small_log_states_test_core(small_raw_state_t state, unsigned int log_units){
   lftl_nvm_props_t props;
   lftl_ctx_t small;
-  scratch_small(&small,&props,4,0);
+  scratch_small(&small,&props,2+(log_units ? log_units : LFTL_LOG_UNITS),0);
+  small.log_units = log_units;
   props.erase = counting_nvm_erase;
   props.write = counting_nvm_write;
   const uint32_t write_size = props.write_size;
@@ -1689,18 +1719,23 @@ static void small_log_states_test_core(small_raw_state_t state){
 }
 void small_log_states_test(){
   DEBUG_PRINTLN(__func__);
-  for(unsigned int state=0;state<SMALL_RAW_N_STATES;state++) small_log_states_test_core((small_raw_state_t)state);
+  //the log units of the formats up to v0.5.1, then a ring of 4, where the
+  //unit after the live one is not the unit before it
+  static const unsigned int log_units[] = {0,4};
+  for(unsigned int i=0;i<sizeof(log_units)/sizeof(log_units[0]);i++){
+    for(unsigned int state=0;state<SMALL_RAW_N_STATES;state++) small_log_states_test_core((small_raw_state_t)state,log_units[i]);
+  }
   SANITY_CHECK();
 }
 
 //Records and entries are looked for only where the layout puts them (LF-10,
 //LF-12), on a small area over the scratch pages whose read callback flags
 //any read outside the area.
-void small_grid_test(){
-  DEBUG_PRINTLN(__func__);
+static void small_grid_core(unsigned int log_units){
   lftl_nvm_props_t props;
   lftl_ctx_t small;
-  scratch_small(&small,&props,4,0);
+  scratch_small(&small,&props,2+(log_units ? log_units : LFTL_LOG_UNITS),0);
+  small.log_units = log_units;
   props.read = area_checked_nvm_read;
   const uint32_t write_size = props.write_size;
   //the data is 4 pairs long, so a forged pair fits in it whatever the write unit
@@ -1721,7 +1756,7 @@ void small_grid_test(){
   uint8_t d2[data_size];
   memset(d2,0xFF,data_size);
   memset(d2,0,l.flag_size);
-  test_small_entry(d2+l.flag_size,l.entry_size,small.log.unit[small.log.live].gen,small.log.d_unit,small.log.d_pos+1,small.log.version+1);
+  test_small_entry(d2+l.flag_size,l.entry_size,LIVE_READING(&small)->gen,small.log.d_unit,small.log.d_pos+1,small.log.version+1);
   memset(d2+l.flag_size+l.entry_size,0,l.flag_size);
   small_raw_update(&small,d2,SMALL_RAW_DATA,false,false);
   small_reset(&small);
@@ -1747,6 +1782,11 @@ void small_grid_test(){
   EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_scan_status(&small,&status));
   EXPECT_ERROR(LFTL_ERROR_NO_VALID_VERSION, lftl_read_unproven(&small,buf,area,sizeof(buf)));
   if(out_of_area_read) throw_exception(ERROR_VERIFICATION_FAIL);
+}
+void small_grid_test(){
+  DEBUG_PRINTLN(__func__);
+  small_grid_core(0);
+  small_grid_core(4);
   SANITY_CHECK();
 }
 
@@ -2382,12 +2422,21 @@ void large_write_unit_test(){
 //writes with a reset before every read, power cuts injected at every stage
 //of an update and during a rollover's erase, and the log switches the writes
 //bring. The test checks that every read after a reset returns the last
-//complete write, or the cut one when only its confirm is missing. The
+//complete write, or the cut one when only its confirm is missing. Then the
+//same over a ring of 4 log units with 4 regular pairs each, through at least
+//three laps of the ring: each switch enters the unit after the live one, and
+//the log units are erased in turn, as many times each give or take one. The
 //registered areas share these pages: they are formatted again at the end.
-void small_many_units_test(){
-  DEBUG_PRINTLN(__func__);
+static unsigned int many_units_erases[sizeof(data_flash_t)/LFTL_PAGE_SIZE];
+static uint8_t many_units_nvm_erase(void*base_address, unsigned int n_pages){
+  const uintptr_t first = ((uintptr_t)base_address - (uintptr_t)&nvm) / LFTL_PAGE_SIZE;
+  const uint8_t status = failing_once_nvm_erase(base_address,n_pages);
+  for(unsigned int i=0;(0 == status) && (i<n_pages);i++) if(first + i < sizeof(many_units_erases)/sizeof(many_units_erases[0])) many_units_erases[first + i]++;
+  return status;
+}
+static void small_many_units_core(unsigned int log_units, unsigned int certificates){
   lftl_nvm_props_t props = nvm_props;
-  props.erase = failing_once_nvm_erase;
+  props.erase = many_units_nvm_erase;
   props.write = failing_once_nvm_write;
   props.next = LFTL_INVALID_POINTER;
   lftl_ctx_t small = {
@@ -2399,6 +2448,8 @@ void small_many_units_test(){
     .transaction_tracker = LFTL_INVALID_POINTER,
     .next = LFTL_INVALID_POINTER,
     .area_type = LFTL_AREA_TYPE_SMALL, //not registered, so set here
+    .log_certificates = certificates,
+    .log_units = log_units,
   };
   uint8_t*const area = (uint8_t*)&nvm;
   const uintptr_t data_size = small.data_size;
@@ -2407,6 +2458,7 @@ void small_many_units_test(){
   uint8_t d[data_size];
   uint8_t expected[data_size];
   lftl_format(&small);
+  memset(many_units_erases,0,sizeof(many_units_erases));
   memset(expected,0xFF,data_size); //a formatted small area reads erased
   read_and_check(&small,area,expected,data_size);
   const unsigned int n_writes = 3*l.n_data_units*l.records_per_unit;
@@ -2423,7 +2475,7 @@ void small_many_units_test(){
     }
     const bool rollover = started + 1 >= l.records_per_unit;
     //whether it switches log units: its programs are then others
-    const bool log_switch = (unsigned int)(small.log.unit[small.log.live].started + 1) >= l.n_regular;
+    const bool log_switch = (unsigned int)(LIVE_READING(&small)->started + 1) >= l.n_regular;
     if(rollover && (0 == (i % 5))){
       //the power cut during the erase of the unit the rollover enters
       erase_calls_before_failure = 0;
@@ -2447,11 +2499,31 @@ void small_many_units_test(){
     lftl_complete_scan(&small);
     read_and_check(&small,area,expected,data_size);
     if(live != small.log.live){
+      SMALL_CHECK(small.log.live == small_next_log(&l,live));
       live = small.log.live;
       switches++;
     }
   }
   SMALL_CHECK(switches >= 2);
+  if(l.n_log_units > 2){
+    SMALL_CHECK(switches >= 3*l.n_log_units);
+    unsigned int lo = ~0u, hi = 0;
+    for(unsigned int u=0;u<l.n_log_units;u++){
+      const unsigned int n = many_units_erases[l.n_data_units + u];
+      if(n < lo) lo = n;
+      if(n > hi) hi = n;
+    }
+    PRINTLN("small many units, %u log units: %u switches, %u to %u erases per log unit",l.n_log_units,switches,lo,hi);
+    SMALL_CHECK((lo >= 3) && (hi <= lo + 1));
+  }
+}
+void small_many_units_test(){
+  DEBUG_PRINTLN(__func__);
+  small_many_units_core(0,0);
+  //the certificates take what 4 regular and the reserved pairs leave
+  const uint32_t write_size = nvm_props.write_size;
+  const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(16,write_size);
+  small_many_units_core(4,(LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size);
   //the registered areas live in these pages
   format_func(&nvma);
   format_func(&nvmb);
@@ -2802,14 +2874,6 @@ void large_transaction_test(){
   SANITY_CHECK();
 }
 
-//erases counted per unit of the scratch pages
-static unsigned int scratch_unit_erases[sizeof(((data_flash_t*)0)->scratch_pages)/LFTL_PAGE_SIZE];
-static uint8_t unit_counting_nvm_erase(void*base_address, unsigned int n_pages){
-  const uintptr_t first = ((uintptr_t)base_address - (uintptr_t)nvm.scratch_pages) / LFTL_PAGE_SIZE;
-  for(unsigned int i=0;i<n_pages;i++) if(first + i < SCRATCH_UNITS) scratch_unit_erases[first + i]++;
-  counted_erases++;
-  return nvm_erase(base_address,n_pages);
-}
 
 //The rules a large area adds: its configuration, the calls of the
 //checksum on other types and those of the scan on regular areas, the
@@ -2835,6 +2899,12 @@ void large_api_test(){
   scratch_large(&ctx,&props,3+2,page+1);
   ctx.log_certificates = (page / props.write_size) - 1; //no room for 2 regular pairs
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_large(&ctx));
+  scratch_large(&ctx,&props,3+4,page+1);
+  ctx.log_units = 3; //not a power of two
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_large(&ctx));
+  scratch_large(&ctx,&props,2+4,page+1);
+  ctx.log_units = 4; //2 chunks in a pool of 2 units
+  EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_register_area_large(&ctx));
   //the calls of the checksum apply to large areas only
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_check_data(&nvma));
   EXPECT_ERROR(LFTL_ERROR_BAD_CONFIG, lftl_read_unchecked(&smalla,buf,smalla.area,4));
@@ -2856,7 +2926,7 @@ void large_api_test(){
   LARGE_CHECK(LFTL_TRANSACTION_TRACKER_SIZE(&largea) == LFTL_TRANSACTION_TRACKER_SIZE_LL(sizeof(nvm.largea_data),LFTL_WU_SIZE) + 2*3);
   //room: 2 chunks in a pool of 3 units
   scratch_large(&ctx,&props,3+2,page+page/2);
-  props.erase = unit_counting_nvm_erase;
+  props.erase = counting_nvm_erase;
   props.write = counting_nvm_write;
   uint8_t*const area = (uint8_t*)ctx.area;
   const uintptr_t size = ctx.data_size;
@@ -2888,7 +2958,7 @@ void large_api_test(){
   //the head goes round the free units: 2 chunks in a pool of 6, chunk 0
   //never rewritten, chunk 1 written 4 rounds of the 5 other units
   scratch_large(&ctx,&props,6+2,page+page/2);
-  props.erase = unit_counting_nvm_erase;
+  props.erase = counting_nvm_erase;
   props.write = counting_nvm_write;
   lftl_format(&ctx);
   stateful_prng_fill(large_expected,size);
@@ -3269,12 +3339,15 @@ typedef struct {
   small_layout_t l;
   uint8_t*area;
   bool model_was_on;
+  unsigned int laps; //laps of the ring of log units small_scratch_start makes
 } small_scratch_t;
-static void small_scratch_init(small_scratch_t*s, unsigned int n_units, unsigned int records_per_unit, unsigned int certificates){
+static void small_scratch_init(small_scratch_t*s, unsigned int n_units, unsigned int records_per_unit, unsigned int certificates, unsigned int log_units){
   scratch_small(&s->ctx,&s->props,n_units,0);
   s->props.erase = counting_nvm_erase;
   s->props.write = counting_nvm_write;
   s->ctx.log_certificates = certificates;
+  s->ctx.log_units = log_units;
+  s->laps = 0;
   const uint32_t write_size = s->props.write_size;
   s->ctx.data_size = ((s->props.erase_size / records_per_unit - write_size - LFTL_ROUND_UP(12,write_size)) / write_size) * write_size;
   s->l = small_layout(&s->ctx);
@@ -3330,9 +3403,35 @@ static void small_scratch_show(small_scratch_t*s, const uint8_t*expected){
   lftl_complete_scan(&s->ctx);
   read_and_check(&s->ctx,s->area,expected,s->ctx.data_size);
 }
+//a format, then uncut writes of `d` until the log has gone `s->laps` times
+//round its units: every log unit then holds a generation, the one after the
+//live unit the oldest
+static void small_scratch_start(small_scratch_t*s, uint8_t*d){
+  lftl_format(&s->ctx);
+  memset(d,0xFF,s->ctx.data_size);
+  unsigned int switches = 0;
+  unsigned int live = s->ctx.log.live;
+  while(switches < s->laps*s->l.n_log_units){
+    stateful_prng_fill(d,s->ctx.data_size);
+    lftl_write(&s->ctx,s->area,d,s->ctx.data_size);
+    if(live != s->ctx.log.live){
+      SMALL_CHECK(s->ctx.log.live == small_next_log(&s->l,live));
+      live = s->ctx.log.live;
+      switches++;
+    }
+  }
+}
+//no log unit but `allowed` was erased since `before` was taken: the log
+//erases only the unit after the live one, never a unit of an older generation
+static void small_check_log_erases(const small_scratch_t*s, const unsigned int*before, unsigned int allowed){
+  for(unsigned int u=0;u<s->l.n_log_units;u++){
+    const unsigned int page = s->l.n_data_units + u;
+    if(u != allowed) SMALL_CHECK(scratch_unit_erases[page] == before[page]);
+  }
+}
 //writes until the live log unit has no regular position left: the next write switches
 static void small_scratch_fill_log(small_scratch_t*s, uint8_t*d){
-  while((unsigned int)(s->ctx.log.unit[s->ctx.log.live].started + 1) < s->l.n_regular){
+  while((unsigned int)(LIVE_READING(&s->ctx)->started + 1) < s->l.n_regular){
     stateful_prng_fill(d,s->ctx.data_size);
     lftl_write(&s->ctx,s->area,d,s->ctx.data_size);
   }
@@ -3348,10 +3447,10 @@ static void small_weak_confirm_test(small_scratch_t*s){
   const uintptr_t size = s->ctx.data_size;
   uint8_t d1[size], d2[size], buf[size];
   lftl_scan_status_t status;
-  lftl_format(&s->ctx);
+  small_scratch_start(s,d1);
   stateful_prng_fill(d1,size);
   lftl_write(&s->ctx,s->area,d1,size);
-  const uint8_t*const confirm = small_raw_confirm(&s->l,small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,s->ctx.log.unit[s->ctx.log.live].started+1));
+  const uint8_t*const confirm = small_raw_confirm(&s->l,small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,LIVE_READING(&s->ctx)->started+1));
   stateful_prng_fill(d2,size);
   small_scratch_cut_write(s,d2,SMALL_CALL_CONFIRM);
   SMALL_CHECK(tearing_sim_is_weak(confirm,s->l.flag_size));
@@ -3385,10 +3484,10 @@ static void small_weak_entry_test(small_scratch_t*s, bool valid_first){
   const uintptr_t size = s->ctx.data_size;
   uint8_t d1[size], d2[size], d3[size];
   lftl_scan_status_t status;
-  lftl_format(&s->ctx);
+  small_scratch_start(s,d1);
   stateful_prng_fill(d1,size);
   lftl_write(&s->ctx,s->area,d1,size);
-  const uint8_t*const pair = small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,s->ctx.log.unit[s->ctx.log.live].started+1);
+  const uint8_t*const pair = small_raw_pair(&s->ctx,&s->l,s->ctx.log.live,LIVE_READING(&s->ctx)->started+1);
   //the cut is in the last write unit of the entry
   const uint8_t*const weak = small_raw_entry(&s->l,pair) + s->l.entry_size - s->l.flag_size;
   stateful_prng_fill(d2,size);
@@ -3424,8 +3523,7 @@ static void small_stuck_test(small_scratch_t*s){
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
   SMALL_CHECK(2 == s->l.n_certs);
-  lftl_format(&s->ctx);
-  memset(d,0xFF,size);
+  small_scratch_start(s,d);
   small_scratch_fill_log(s,d);
   const unsigned int live = s->ctx.log.live;
   small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
@@ -3440,7 +3538,7 @@ static void small_stuck_test(small_scratch_t*s){
   //second attempt: the other log unit is erased again, the last certificate
   //returns, the cut is in the carry's marker, which then reads erased
   small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_MARKER);
-  weak_script_set(small_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ERASED,0);
+  weak_script_set(small_raw_pair(&s->ctx,&s->l,small_next_log(&s->l,live),0),WEAK_ERASED,0);
   small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
   SMALL_CHECK(0 == status.remaining_cuts);
   SMALL_CHECK(!status.stuck);
@@ -3475,25 +3573,27 @@ static void small_carry_test(small_scratch_t*s){
   const uintptr_t size = s->ctx.data_size;
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
-  lftl_format(&s->ctx);
-  memset(d,0xFF,size);
+  small_scratch_start(s,d);
   small_scratch_fill_log(s,d);
   const unsigned int live = s->ctx.log.live;
+  unsigned int erases[SCRATCH_UNITS];
+  memcpy(erases,scratch_unit_erases,sizeof(erases));
   stateful_prng_fill(d2,size);
   small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_MARKER);
-  weak_script_set(small_raw_pair(&s->ctx,&s->l,1-live,0),WEAK_ZEROS,0);
+  weak_script_set(small_raw_pair(&s->ctx,&s->l,small_next_log(&s->l,live),0),WEAK_ZEROS,0);
   small_scratch_boot(s,LFTL_REPAIR_CARRY,&status);
   SMALL_CHECK(status.remaining_cuts == s->l.n_positions - 1);
   small_scratch_show(s,d);
   SMALL_CHECK((3 == counted_writes) && (0 == counted_erases));
-  SMALL_CHECK(s->ctx.log.live == 1-live);
+  SMALL_CHECK(s->ctx.log.live == small_next_log(&s->l,live));
   small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
   SMALL_CHECK(status.remaining_cuts == s->l.n_certs);
-  SMALL_CHECK(s->ctx.log.live == 1-live);
+  SMALL_CHECK(s->ctx.log.live == small_next_log(&s->l,live));
   small_scratch_show(s,d);
   lftl_write(&s->ctx,s->area,d2,size);
   small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
   small_scratch_show(s,d2);
+  small_check_log_erases(s,erases,small_next_log(&s->l,live));
   weak_script_clear();
 }
 
@@ -3509,12 +3609,13 @@ static void small_no_resurrection_test(small_scratch_t*s){
   const uintptr_t size = s->ctx.data_size;
   uint8_t d[size], d2[size];
   lftl_scan_status_t status;
-  lftl_format(&s->ctx);
-  memset(d,0xFF,size);
+  small_scratch_start(s,d);
   small_scratch_fill_log(s,d);
   const unsigned int live = s->ctx.log.live;
+  unsigned int erases[SCRATCH_UNITS];
+  memcpy(erases,scratch_unit_erases,sizeof(erases));
   const uint8_t*const cert0 = small_raw_cert(&s->ctx,&s->l,live,0);
-  const uint8_t*const weak_entry = small_raw_entry(&s->l,small_raw_pair(&s->ctx,&s->l,1-live,0)) + s->l.entry_size - s->l.flag_size;
+  const uint8_t*const weak_entry = small_raw_entry(&s->l,small_raw_pair(&s->ctx,&s->l,small_next_log(&s->l,live),0)) + s->l.entry_size - s->l.flag_size;
   stateful_prng_fill(d2,size);
   small_scratch_cut_write(s,d2,SMALL_CALL_SWITCH_CERT);
   weak_script_set(cert0,WEAK_ZEROS,0);
@@ -3536,6 +3637,7 @@ static void small_no_resurrection_test(small_scratch_t*s){
   weak_script_set(cert0,WEAK_ZEROS,0);
   small_scratch_boot(s,LFTL_REPAIR_NONE,&status);
   small_scratch_show(s,d);
+  small_check_log_erases(s,erases,small_next_log(&s->l,live));
   weak_script_clear();
 }
 
@@ -3543,7 +3645,7 @@ void small_two_cuts_test(){
   DEBUG_PRINTLN(__func__);
   small_scratch_t s;
   //2 data units of 3 records, the default certificates
-  small_scratch_init(&s,4,3,0);
+  small_scratch_init(&s,4,3,0,0);
   small_weak_confirm_test(&s);
   small_weak_entry_test(&s,false);
   small_weak_entry_test(&s,true);
@@ -3551,7 +3653,28 @@ void small_two_cuts_test(){
   small_no_resurrection_test(&s);
   small_scratch_end(&s);
   //the same with 2 certificates, where stuck is two cuts away
-  small_scratch_init(&s,4,3,2);
+  small_scratch_init(&s,4,3,2,0);
+  small_carry_test(&s);
+  small_no_resurrection_test(&s);
+  small_stuck_test(&s);
+  small_scratch_end(&s);
+  //a ring of 4 log units, after two laps: the unit after the live one, which
+  //a switch erases, holds an old generation, and the unit before it the
+  //previous one, which a boot elects when the live unit holds nothing
+  //valid. The certificates take what 4 regular and the reserved pairs leave
+  const uint32_t write_size = nvm_props.write_size;
+  const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(16,write_size);
+  const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
+  small_scratch_init(&s,2+4,3,many_certificates,4);
+  s.laps = 2;
+  small_weak_confirm_test(&s);
+  small_weak_entry_test(&s,false);
+  small_weak_entry_test(&s,true);
+  small_carry_test(&s);
+  small_no_resurrection_test(&s);
+  small_scratch_end(&s);
+  //a ring of 8, where stuck is two cuts away
+  small_scratch_init(&s,2+8,3,2,8);
   small_carry_test(&s);
   small_no_resurrection_test(&s);
   small_stuck_test(&s);
@@ -3572,9 +3695,9 @@ void small_two_cuts_test(){
 //every few writes (the certificates are then far too many to run out), and
 //1 certificate behind the default number of pairs, kept nearly full by uncut
 //writes, where a switch runs out of certificates after one cut.
-static void small_weak_stress_core(unsigned int certificates, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed){
+static void small_weak_stress_core(unsigned int certificates, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed, unsigned int log_units){
   small_scratch_t s;
-  small_scratch_init(&s,4,3,certificates);
+  small_scratch_init(&s,2+(log_units ? log_units : LFTL_LOG_UNITS),3,certificates,log_units);
   SMALL_CHECK(s.l.n_regular == n_regular);
   const uintptr_t size = s.ctx.data_size;
   #define STRESS_HISTORY 64
@@ -3601,7 +3724,7 @@ static void small_weak_stress_core(unsigned int certificates, unsigned int n_reg
     }
     if(prefill){
       //uncut writes until the live log unit is nearly full: the switches are what this geometry is for
-      while((unsigned int)(s.ctx.log.unit[s.ctx.log.live].started + 4) < s.l.n_regular){
+      while((unsigned int)(LIVE_READING(&s.ctx)->started + 4) < s.l.n_regular){
         seq++;
         uint8_t*const fill = history[seq % STRESS_HISTORY];
         stateful_prng_fill(fill,size);
@@ -3691,7 +3814,7 @@ static void small_weak_stress_core(unsigned int certificates, unsigned int n_reg
       seq_at_last_show = seq;
     }
   }
-  PRINTLN("small weak stress, %u certificates, %u regular pairs: %u iterations, %u log switches, %u times stuck",s.l.n_certs,s.l.n_regular,n_iterations,n_switches,n_stuck);
+  PRINTLN("small weak stress, seed 0x%x, %u log units, %u certificates, %u regular pairs: %u iterations, %u log switches, %u times stuck",(unsigned)seed,s.l.n_log_units,s.l.n_certs,s.l.n_regular,n_iterations,n_switches,n_stuck);
   if(prefill){
     SMALL_CHECK(n_stuck > 0);
   } else {
@@ -3705,13 +3828,131 @@ void small_weak_stress_test(){
   const uint32_t write_size = nvm_props.write_size;
   const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(16,write_size);
   const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
-  small_weak_stress_core(many_certificates,4,false,2000,0x57E55);
+  small_weak_stress_core(many_certificates,4,false,2000,0x57E55,0);
+  //rings of 4 and 8 log units: a lap every 16 or 32 writes
+  small_weak_stress_core(many_certificates,4,false,1000,0x57E57,4);
+  small_weak_stress_core(many_certificates,4,false,1000,0x57E58,8);
   //1 certificate
   const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_LOG_RESERVED_PAIRS;
-  small_weak_stress_core(1,default_regular,true,400,0x57E56);
+  small_weak_stress_core(1,default_regular,true,400,0x57E56,0);
+  small_weak_stress_core(1,default_regular,true,200,0x57E59,4);
   SANITY_CHECK();
 }
 #endif
+
+//The 16-bit generation of a small area's log taken across its wrap, on 2
+//log units and on a ring of 4, 4 regular pairs each: an area is built by
+//hand with the generation 0xFFF0 + unit, its decision naming a record of
+//known data, then writes go on until the generation is past 0x0008, every
+//third one failing at one of its program calls (a power cut just before the
+//program: the flash is untouched there). After every write a reset, a scan
+//and a read: the data is the last write that completed or, after a failed
+//one, that write when it had programmed its entry, and a second reset reads
+//the same. Each switch enters the unit after the live one, across the wrap
+//too, and the live unit's generation is the one before plus one, modulo
+//2^16.
+//the error `stmt` raises into `err`, 0 when it raises none
+#define EXPECT_ANY_ERROR(err, stmt) do{\
+    jmp_buf __saved_ctx;\
+    memcpy(__saved_ctx, exception_ctx, sizeof(jmp_buf));\
+    uint32_t __err_code = setjmp(exception_ctx);\
+    if(0 == __err_code){\
+      stmt;\
+    }\
+    memcpy(exception_ctx, __saved_ctx, sizeof(jmp_buf));\
+    err = __err_code;\
+  }while(0)
+static void small_wrap_core(unsigned int log_units){
+  lftl_nvm_props_t props;
+  lftl_ctx_t small;
+  const unsigned int n_log_units = log_units ? log_units : LFTL_LOG_UNITS;
+  scratch_small(&small,&props,2+n_log_units,0);
+  props.write = failing_once_nvm_write;
+  small.log_units = log_units;
+  const uint32_t write_size = props.write_size;
+  const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(16,write_size);
+  //the certificates take what 4 regular and the reserved pairs leave
+  small.log_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
+  //3 records per data unit
+  small.data_size = ((props.erase_size/3 - write_size - LFTL_ROUND_UP(12,write_size)) / write_size) * write_size;
+  const small_layout_t l = small_layout(&small);
+  SMALL_CHECK((4 == l.n_regular) && (3 == l.records_per_unit) && (2 == l.n_data_units));
+  uint8_t*const area = (uint8_t*)small.area;
+  const uintptr_t size = small.data_size;
+  uint8_t expected[size], d[size], buf[size];
+  //by hand: the record, version 7, at the top of data unit 0, and the pair
+  //naming it at position 0 of the unit of its generation
+  const uint16_t gen0 = (uint16_t)(0xFFF0 + 1);
+  volatile unsigned int unit0 = gen0 % n_log_units;
+  raw_erase(area,small.area_size/props.erase_size);
+  stateful_prng_fill(expected,size);
+  uint8_t zeros[l.flag_size];
+  memset(zeros,0,l.flag_size);
+  uint8_t*const record = small_raw_record(&small,&l,0,0);
+  raw_write(record,zeros,l.flag_size);
+  raw_write(small_raw_data(&l,record),expected,size);
+  uint8_t meta[l.meta_size];
+  test_small_meta(meta,l.meta_size,7,test_small_checksum(7,expected,size));
+  raw_write(small_raw_meta(&l,record),meta,l.meta_size);
+  uint8_t*const pair = small_raw_pair(&small,&l,unit0,0);
+  uint8_t entry[l.entry_size];
+  test_small_entry(entry,l.entry_size,gen0,0,0,7);
+  raw_write(pair,zeros,l.flag_size);
+  raw_write(small_raw_entry(&l,pair),entry,l.entry_size);
+  raw_write(small_raw_confirm(&l,pair),zeros,l.flag_size);
+  small_reset(&small);
+  read_and_check(&small,area,expected,size);
+  SMALL_CHECK((small.log.live == unit0) && (LIVE_READING(&small)->gen == gen0));
+  unsigned int live = unit0;
+  uint16_t gen = gen0;
+  bool wrapped = false;
+  unsigned int stage = 0;
+  for(unsigned int i=0;(i<1000) && !(wrapped && (gen > 8));i++){
+    stateful_prng_fill(d,size);
+    if(2 == (i % 3)){
+      //a failure at one of the 6 to 9 program calls of the write (a
+      //rollover's erase is not one): when it is the last, the entry is
+      //whole and the write is shown
+      write_calls_before_failure = stage;
+      stage = (stage + 1) % 9;
+      uint32_t err = 0;
+      EXPECT_ANY_ERROR(err, lftl_write(&small,area,d,size));
+      write_calls_before_failure = -1;
+      if(0 == err){
+        memcpy(expected,d,size); //fewer program calls than the target: it completed
+      } else {
+        SMALL_CHECK((LFTL_ERROR_LOW_LEVEL_WRITE | 1) == err);
+      }
+    } else {
+      lftl_write(&small,area,d,size);
+      memcpy(expected,d,size);
+    }
+    small_reset(&small);
+    lftl_complete_scan(&small);
+    lftl_read(&small,buf,area,size);
+    if(0 != memcmp(buf,expected,size)){
+      SMALL_CHECK(0 == memcmp(buf,d,size)); //the failed write, entry whole
+      memcpy(expected,d,size);
+    }
+    small_reset(&small);
+    read_and_check(&small,area,expected,size);
+    if(live != small.log.live){
+      SMALL_CHECK(small.log.live == small_next_log(&l,live));
+      SMALL_CHECK(LIVE_READING(&small)->gen == (uint16_t)(gen + 1));
+      live = small.log.live;
+      gen = LIVE_READING(&small)->gen;
+      if(0 == gen) wrapped = true;
+    }
+    SMALL_CHECK(LIVE_READING(&small)->gen == gen);
+  }
+  SMALL_CHECK(wrapped && (gen > 8));
+}
+void small_wrap_test(){
+  DEBUG_PRINTLN(__func__);
+  small_wrap_core(0);
+  small_wrap_core(4);
+  SANITY_CHECK();
+}
 
 #ifdef HAS_TEARING_SIMULATION
 //--- large areas under weak words without T3, with cuts in a row
@@ -3722,11 +3963,12 @@ typedef struct {
   uint8_t*area;
   bool model_was_on;
 } large_scratch_t;
-static void large_scratch_init(large_scratch_t*s, unsigned int n_units, uintptr_t data_size, unsigned int certificates){
+static void large_scratch_init(large_scratch_t*s, unsigned int n_units, uintptr_t data_size, unsigned int certificates, unsigned int log_units){
   scratch_large(&s->ctx,&s->props,n_units,data_size);
   s->props.erase = counting_nvm_erase;
   s->props.write = counting_nvm_write;
   s->ctx.log_certificates = certificates;
+  s->ctx.log_units = log_units;
   s->area = (uint8_t*)s->ctx.area;
   s->model_was_on = nvm_weak_model;
   nvm_weak_model = 1;
@@ -3782,11 +4024,11 @@ static void large_stress_apply(large_scratch_t*s, const large_op_t*op){
 //certificates after one cut.
 #define LARGE_STRESS_HISTORY 32
 static uint8_t large_history[LARGE_STRESS_HISTORY][LARGE_STRESS_DATA];
-static void large_weak_stress_core(unsigned int n_pool, unsigned int certificates_arg, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed){
+static void large_weak_stress_core(unsigned int n_pool, unsigned int certificates_arg, unsigned int n_regular, bool prefill, unsigned int n_iterations, uint32_t seed, unsigned int log_units){
   large_scratch_t s;
   //copies that live across the setjmp of MAYBE_CUT
   volatile unsigned int certificates = certificates_arg;
-  large_scratch_init(&s,n_pool+2,LARGE_STRESS_DATA,certificates);
+  large_scratch_init(&s,n_pool+(log_units ? log_units : LFTL_LOG_UNITS),LARGE_STRESS_DATA,certificates,log_units);
   const uintptr_t size = s.ctx.data_size;
   const uintptr_t page = LFTL_PAGE_SIZE;
   const uintptr_t pair_size = 2*s.props.write_size + LFTL_ROUND_UP(2*2+10,s.props.write_size) + LFTL_ROUND_UP(16,s.props.write_size);
@@ -3814,7 +4056,7 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
     }
     if(prefill){
       //uncut writes until the live log unit is nearly full
-      while((unsigned int)(s.ctx.log.unit[s.ctx.log.live].started + 4) < n_regular){
+      while((unsigned int)(LIVE_READING(&s.ctx)->started + 4) < n_regular){
         seq++;
         memcpy(H(seq),H(current),size);
         const uintptr_t off = xs_prng_get() % (size - 8);
@@ -3946,7 +4188,7 @@ static void large_weak_stress_core(unsigned int n_pool, unsigned int certificate
     }
   }
   #undef H
-  PRINTLN("Large weak stress, %u pool units, %u certificates, %u regular pairs: %u iterations, %u cut, %u log switches, %u times stuck",n_pool,n_certs,n_regular,n_iterations,n_cut,n_switches,n_stuck);
+  PRINTLN("Large weak stress, seed 0x%x, %u log units, %u pool units, %u certificates, %u regular pairs: %u iterations, %u cut, %u log switches, %u times stuck",(unsigned)seed,(log_units ? log_units : LFTL_LOG_UNITS),n_pool,n_certs,n_regular,n_iterations,n_cut,n_switches,n_stuck);
   if(prefill){
     LARGE_CHECK(n_stuck > 0);
   } else {
@@ -3960,10 +4202,12 @@ void large_weak_stress_test(){
   const uintptr_t pair_size = 2*write_size + LFTL_ROUND_UP(2*2+10,write_size) + LFTL_ROUND_UP(16,write_size);
   //the certificates take what 4 regular and the reserved pairs leave
   const unsigned int many_certificates = (LFTL_PAGE_SIZE - (4 + LFTL_LOG_RESERVED_PAIRS)*pair_size) / write_size;
-  large_weak_stress_core(4,many_certificates,4,false,1500,0x1A265);
+  large_weak_stress_core(4,many_certificates,4,false,1500,0x1A265,0);
+  //a ring of 4 log units: a lap every 16 operations
+  large_weak_stress_core(4,many_certificates,4,false,800,0x1A267,4);
   //1 certificate, a pool of 5
   const unsigned int default_regular = (LFTL_PAGE_SIZE - write_size)/pair_size - LFTL_LOG_RESERVED_PAIRS;
-  large_weak_stress_core(5,1,default_regular,true,300,0x1A266);
+  large_weak_stress_core(5,1,default_regular,true,300,0x1A266,0);
   SANITY_CHECK();
 }
 #endif
@@ -4319,7 +4563,7 @@ int test_main(int argc, const char*argv[], bool consumed[]){
     transaction_abort_func = lftl_transaction_abort;
   #endif
   
-  #define N_TESTS 45
+  #define N_TESTS 46
   #define TEAR_COV_NA 101
   unsigned int tear_cov_log[N_TESTS+1] = {0};
   uint64_t first_index=1;
@@ -4512,6 +4756,11 @@ int test_main(int argc, const char*argv[], bool consumed[]){
         test_and_simulate_tearing(large_weak_stress_test,0);
         #endif
         break;
+      case 46:
+        //Hardcoded 0, ignoring --tear-cov: the test makes its writes fail at
+        //chosen program calls itself, and an injected failure would change
+        //the expected error
+        tear_cov_log[i]=TEAR_COV_NA;test_and_simulate_tearing(small_wrap_test,0);break;
       default:
         PRINTLN("ERROR: bad test index %u",i);
         fail_abort();

@@ -107,9 +107,17 @@
   #define LFTL_LOG_CERTIFICATES 32
 #endif
 
-/// Number of log units of a small or a large area, on top of its data units
-/// or of its pool.
+/// Default number of log units of a small or a large area, on top of its data
+/// units or of its pool, for the areas that leave ::lftl_ctx_struct::log_units
+/// at 0: the pair of the formats up to v0.5.1. See ::LFTL_AREA_SMALL_RING.
 #define LFTL_LOG_UNITS 2
+
+/// Largest number of log units of a small or a large area.
+#define LFTL_LOG_UNITS_MAX 128
+
+/// Whether `n` is a valid number of log units: a power of two from 2 to
+/// ::LFTL_LOG_UNITS_MAX.
+#define LFTL_LOG_UNITS_VALID(n) ((n) >= 2 && (n) <= LFTL_LOG_UNITS_MAX && 0 == ((n) & ((n) - 1)))
 
 #ifndef LFTL_LOG_RESERVED_PAIRS
   /// Number of reserved pair positions in each log unit of a small or a large
@@ -239,7 +247,7 @@ typedef enum {
 typedef enum {
   LFTL_REPAIR_NONE = 0,   /**< nothing: the area is readable and writable */
   LFTL_REPAIR_BURY = 1,   /**< a copy of the decision in the live log unit: one pair */
-  LFTL_REPAIR_CARRY = 2,  /**< a copy of the decision in the other log unit, already erased: one pair */
+  LFTL_REPAIR_CARRY = 2,  /**< a copy of the decision in the next log unit, already erased: one pair */
   LFTL_REPAIR_SWITCH = 3, /**< a log switch: at most one reserved pair, one erase, one certificate, one pair */
 } lftl_repair_t;
 
@@ -262,12 +270,12 @@ typedef struct {
 
 /// What a small or a large area knows about its log since its scan. Internal.
 typedef struct {
-  lftl_log_unit_t unit[2];
+  lftl_log_unit_t unit[2]; /**< readings of the live log unit and of the next one, unit `l` in slot `l & 1` */
   uint32_t version;     /**< version of the decision */
   int16_t rec_started;  /**< small: last started record position in the decision's data unit, -2 until read */
   uint8_t d_unit;       /**< small: data unit of the decision's record; large: log unit of the decision's pair */
   uint8_t d_pos;        /**< small: position of the decision's record in its unit */
-  uint8_t live;         /**< index of the live log unit */
+  uint8_t live;         /**< index of the live log unit, in `[0, log units)` */
   uint8_t pending;      /**< a ::lftl_repair_t */
   uint8_t stuck;        /**< no room for the pending repair, or a write found none */
   uint8_t data_check;   /**< large: 0 data not checked since the scan, 1 sound, 2 corrupt */
@@ -290,6 +298,7 @@ typedef struct lftl_ctx_struct {
   void *next;                     /**< Initialize it ::LFTL_INVALID_POINTER. */
   lftl_area_type_t area_type;     /**< Set by ::lftl_register_area, ::lftl_register_area_small or ::lftl_register_area_large. Do not set manually. */
   uint16_t log_certificates;     /**< small and large areas only: number of certificate write units in each log unit, 0 (the value a zeroed or shorter initializer leaves) for ::LFTL_LOG_CERTIFICATES. Part of the on-flash format of the area, like `data_size`: an area whose value changes must be formatted again. */
+  uint8_t log_units;              /**< small and large areas only: number of log units, a power of two from 2 to ::LFTL_LOG_UNITS_MAX, 0 (the value a zeroed or shorter initializer leaves) for ::LFTL_LOG_UNITS; the value given to ::LFTL_AREA_SMALL_RING or ::LFTL_AREA_LARGE_RING. Part of the on-flash format of the area, like `log_certificates`. */
   lftl_log_state_t log;         /**< small and large areas only: internal, needs no initialization. */
 } lftl_ctx_t;
 
@@ -406,8 +415,9 @@ void lftl_register_nvm(lftl_nvm_props_t*ctx);
 /// and before any other function (except the Meta information API group).
 ///
 /// The configuration is checked first, as for ::lftl_register_area, except
-/// that a small area needs at least 4 erase units, 2 for its log and from 2
-/// to 256 for its data, that at least 2 records (the data, a start marker and
+/// that a small area needs its log units (::lftl_ctx_struct::log_units, a
+/// power of two from 2 to ::LFTL_LOG_UNITS_MAX) and from 2 to 256 erase units
+/// for its data, that at least 2 records (the data, a start marker and
 /// a meta field each, see ::LFTL_SMALL_RECORD_SIZE) must fit in one erase unit,
 /// and that a log unit must hold its certificates
 /// (::lftl_ctx_struct::log_certificates), ::LFTL_LOG_RESERVED_PAIRS reserved
@@ -433,8 +443,10 @@ void lftl_register_area_small(lftl_ctx_t*ctx);
 /// CRC-64 of the whole data, is the data of the pairs of its log. An
 /// update rewrites only the chunks it touches, a transaction is atomic
 /// whatever the number of chunks it touches, and a power cut is never
-/// followed by a rollback (LARGE.md). Declare it with ::LFTL_AREA_LARGE: the
-/// pool units, then 2 log units.
+/// followed by a rollback (LARGE.md). Declare it with ::LFTL_AREA_LARGE or
+/// ::LFTL_AREA_LARGE_RING: the pool units, then the log units
+/// (::lftl_ctx_struct::log_units, a power of two from 2 to
+/// ::LFTL_LOG_UNITS_MAX).
 ///
 /// The configuration is checked first, as for ::lftl_register_area, except
 /// that the pool must hold the data and one more erase unit, at most 65535
@@ -544,7 +556,7 @@ bool lftl_is_large(const lftl_ctx_t*const ctx);
 /// \brief State of an area after its scan: remaining cuts, pending repair
 ///
 /// For a small or a large area: scans the area if nothing did since the
-/// reset. The scan reads the two log units once and checks one record or
+/// reset. The scan reads every log unit once and checks one record or
 /// one map, and programs or erases nothing. When the last session was cut,
 /// or when a write unit that an older cut left weak reads differently, the
 /// scan may find a repair to do before the area can be shown:
@@ -1014,17 +1026,28 @@ typedef lftl_dat_t __attribute__ ((aligned (LFTL_PAGE_SIZE))) flash_sw_page_t[SI
   + LFTL_ROUND_UP(sizeof(struct {area_content}),LFTL_WU_SIZE))
 
 /// Declare a small LFTL area (an "EWLF" area, for Extreme Wear Leveling
-/// Factor, up to v0.5.1): the data units
-/// that hold `wear_leveling_factor` records, 2 at least, plus the
-/// ::LFTL_LOG_UNITS log units. The log units bound the factor the area
-/// reaches whatever the number of data units: twice the regular pairs of a
-/// log unit.
+/// Factor, up to v0.5.1) with ::LFTL_LOG_UNITS log units, see
+/// ::LFTL_AREA_SMALL_RING.
 /// \param name Name of the LFTL area.
 /// \param area_content Members of the LFTL area.
 /// \param wear_leveling_factor Only integers are supported, minimum is 2.
-#define LFTL_AREA_SMALL(name, area_content, wear_leveling_factor) union {\
+#define LFTL_AREA_SMALL(name, area_content, wear_leveling_factor) \
+  LFTL_AREA_SMALL_RING(name, area_content, wear_leveling_factor, LFTL_LOG_UNITS)
+
+/// Declare a small LFTL area: the data units that hold `wear_leveling_factor`
+/// records, 2 at least, plus `log_units` log units, a ring. The log units
+/// bound the factor the area reaches whatever the number of data units:
+/// `log_units` times the regular pairs of a log unit. The context of the area
+/// sets ::lftl_ctx_struct::log_units to the same value (0 stands for
+/// ::LFTL_LOG_UNITS).
+/// \param name Name of the LFTL area.
+/// \param area_content Members of the LFTL area.
+/// \param wear_leveling_factor Only integers are supported, minimum is 2.
+/// \param log_units Number of log units, a power of two from 2 to ::LFTL_LOG_UNITS_MAX.
+#define LFTL_AREA_SMALL_RING(name, area_content, wear_leveling_factor, log_units) union {\
   _Static_assert(LFTL_SMALL_RECORDS_PER_PAGE(LFTL_SMALL_RECORD_SIZE(area_content)) >= 2, "small area " #name ": at least 2 records must fit in a page");\
-  flash_sw_page_t name##_pages[LFTL_LOG_UNITS + LFTL_MAX(2,LFTL_DIV_CEIL(wear_leveling_factor,LFTL_SMALL_RECORDS_PER_PAGE(LFTL_SMALL_RECORD_SIZE(area_content))))];\
+  _Static_assert(LFTL_LOG_UNITS_VALID(log_units), "small area " #name ": the log units must be a power of two from 2 to LFTL_LOG_UNITS_MAX");\
+  flash_sw_page_t name##_pages[(log_units) + LFTL_MAX(2,LFTL_DIV_CEIL(wear_leveling_factor,LFTL_SMALL_RECORDS_PER_PAGE(LFTL_SMALL_RECORD_SIZE(area_content))))];\
   struct {area_content} name##_data;\
   struct {area_content};\
   struct {area_content} _##name##_data;\
@@ -1034,18 +1057,32 @@ typedef lftl_dat_t __attribute__ ((aligned (LFTL_PAGE_SIZE))) flash_sw_page_t[SI
 /// of its data.
 #define LFTL_LARGE_CHUNKS(area_content) LFTL_PAGES(sizeof(struct {area_content}))
 
+/// Declare a large area with ::LFTL_LOG_UNITS log units, see
+/// ::LFTL_AREA_LARGE_RING.
+/// \param name Name of the LFTL area.
+/// \param area_content Members of the LFTL area.
+/// \param pool_pages Number of erase units of the pool.
+#define LFTL_AREA_LARGE(name, area_content, pool_pages) \
+  LFTL_AREA_LARGE_RING(name, area_content, pool_pages, LFTL_LOG_UNITS)
+
 /// Declare a large area: `pool_pages` erase units that hold the chunks of
-/// the data, one erase unit each, then the ::LFTL_LOG_UNITS log units.
+/// the data, one erase unit each, then `log_units` log units, a ring.
 /// The pool needs the chunks of the data and one more erase unit at least;
 /// to allow a transaction or an update of `k` chunks, the chunks plus `k`;
 /// for wear, the chunks never rewritten plus the chunk writes over the life
 /// of the area divided by the endurance of an erase unit (LARGE.md, "Sizing").
+/// The log takes `log_units` times the regular pairs of a log unit times
+/// the endurance of an erase unit commits. The context of the area sets
+/// ::lftl_ctx_struct::log_units to the same value (0 stands for
+/// ::LFTL_LOG_UNITS).
 /// \param name Name of the LFTL area.
 /// \param area_content Members of the LFTL area.
 /// \param pool_pages Number of erase units of the pool.
-#define LFTL_AREA_LARGE(name, area_content, pool_pages) union {\
+/// \param log_units Number of log units, a power of two from 2 to ::LFTL_LOG_UNITS_MAX.
+#define LFTL_AREA_LARGE_RING(name, area_content, pool_pages, log_units) union {\
   _Static_assert((pool_pages) >= LFTL_LARGE_CHUNKS(area_content) + 1, "large area " #name ": the pool must hold the data and one more page");\
-  flash_sw_page_t name##_pages[(pool_pages) + LFTL_LOG_UNITS];\
+  _Static_assert(LFTL_LOG_UNITS_VALID(log_units), "large area " #name ": the log units must be a power of two from 2 to LFTL_LOG_UNITS_MAX");\
+  flash_sw_page_t name##_pages[(pool_pages) + (log_units)];\
   struct {area_content} name##_data;\
   struct {area_content};\
   struct {area_content} _##name##_data;\

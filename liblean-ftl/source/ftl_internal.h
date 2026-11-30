@@ -1026,7 +1026,8 @@ static void find_current_slot(lftl_ctx_t*ctx){
  * test/log-model/proto_v4.py is the model this code mirrors, function by
  * function where one exists.
  *
- * area = N data units, then 2 log units, in address order
+ * area = N data units, then M log units, in address order: a ring, the
+ *        generation g in log unit g mod M, M a power of two (2 up to v0.5.1)
  *
  * data unit: records from its top down, position 0 at the highest address
  *   record = start marker (zeros) | data | meta (version, checksum)
@@ -1058,7 +1059,7 @@ static void find_current_slot(lftl_ctx_t*ctx){
 /// Bits of ::lftl_log_unit_t::flags.
 #define LOG_UNIT_PROVEN    1 /**< a valid entry's confirm read all zeros */
 #define LOG_UNIT_CLOSED    2 /**< a reserved position is started, or a certificate read all zeros: no regular append */
-#define LOG_UNIT_CERTIFIED 4 /**< a certificate read all zeros: the other unit's erase returned */
+#define LOG_UNIT_CERTIFIED 4 /**< a certificate read all zeros: the next unit's erase returned */
 #define LOG_UNIT_CONFIRMED 8 /**< the newest valid entry's confirm read all zeros */
 
 /**
@@ -1071,6 +1072,26 @@ static void find_current_slot(lftl_ctx_t*ctx){
 static uintptr_t log_flag_phy_size(lftl_ctx_t*ctx){
   return ctx->nvm_props->write_size;
 }
+
+/**
+ * \brief Number of log units of a small or a large area, `M`: a power of two
+ * (::check_config), so that the unit of a generation survives the wrap of
+ * its 16 bits.
+ *
+ * \param ctx Context of the small or large area
+ */
+static unsigned int log_n_units(const lftl_ctx_t*ctx){
+  return ctx->log_units ? ctx->log_units : LFTL_LOG_UNITS;
+}
+
+/// The slot of ::lftl_log_state_t::unit that holds the reading of log unit
+/// `l`. The state keeps the live unit and the next one, which always
+/// differ in parity: RAM does not grow with the number of log units.
+#define LOG_SLOT(st,l) (&(st)->unit[(l) & 1])
+/// The reading of the live log unit, `L`.
+#define LOG_LIVE(st) LOG_SLOT(st,(st)->live)
+/// The reading of the log unit after the live one, `N`.
+#define LOG_NEXT(st) LOG_SLOT(st,(st)->live + 1)
 
 /**
  * \brief Physical size in bytes of the meta field of a small area's record:
@@ -1101,7 +1122,8 @@ static uintptr_t small_entry_phy_size(lftl_ctx_t*ctx){
  * erase units, one chunk per unit (test/log-model/proto_c2.py with one slot
  * per unit, the model of the pool rules).
  *
- * area = U pool units, then 2 log units, in address order
+ * area = U pool units, then M log units, in address order, as for a small
+ *        area
  *
  * pool unit: one chunk, the erase unit whole: no marker, no checksum
  * log unit:  pairs from its base up, P regular then R reserved, then X
@@ -1141,12 +1163,12 @@ static unsigned int large_n_chunks(lftl_ctx_t*ctx){
 
 /**
  * \brief Number of pool units of a large area: all its erase units but the
- * two log units at its end.
+ * log units at its end.
  *
  * \param ctx Context of the large area
  */
 static unsigned int large_n_pool(lftl_ctx_t*ctx){
-  return n_pages(ctx) - LFTL_LOG_UNITS;
+  return n_pages(ctx) - log_n_units(ctx);
 }
 
 /**
@@ -1204,12 +1226,12 @@ static uintptr_t small_record_phy_size(lftl_ctx_t*ctx){
 
 /**
  * \brief Number of data units of a small area: all its erase units but the
- * two log units at its end. For a large area, its pool units.
+ * log units at its end. For a large area, its pool units.
  *
  * \param ctx Context of the small or large area
  */
 static unsigned int area_n_data_units(lftl_ctx_t*ctx){
-  return n_pages(ctx) - LFTL_LOG_UNITS;
+  return n_pages(ctx) - log_n_units(ctx);
 }
 
 /**
@@ -1290,7 +1312,7 @@ static uint8_t* small_record_meta(lftl_ctx_t*ctx, const uint8_t*record_addr){
  * \brief Physical address of a log unit.
  *
  * \param ctx Context of the small or large area
- * \param l Index of the log unit, 0 or 1: generation g lives in unit g mod 2
+ * \param l Index of the log unit, in `[0, M)`: generation g lives in unit g mod M
  */
 static uint8_t* log_unit_base(lftl_ctx_t*ctx, unsigned int l){
   return ((uint8_t*)ctx->area) + (area_n_data_units(ctx) + l)*page_size(ctx);
@@ -1873,8 +1895,9 @@ static int large_read_pair(lftl_ctx_t*ctx, unsigned int l, unsigned int q, log_e
 /**
  * \brief Whether generation `a` is newer than generation `b`.
  *
- * The two log units always hold adjacent generations, so 16 bits compared
- * as successors never wrap into a wrong order.
+ * The log units hold generations at most M - 1 apart (a switch erases the
+ * unit it enters), far less than half of 16 bits: compared as successors,
+ * they never wrap into a wrong order.
  */
 static bool log_gen_newer(uint16_t a, uint16_t b){
   return ((int16_t)(uint16_t)(a - b)) > 0;
@@ -1885,8 +1908,8 @@ static bool log_gen_newer(uint16_t a, uint16_t b){
  * needs from that reading (`Unit` of the model).
  *
  * A position is started when any of its bytes reads programmed. Its entry
- * is valid when its CRC verifies, its generation has the parity of the unit
- * and it names a record position that exists, or, for a large area, pool
+ * is valid when its CRC verifies, its generation lives in the unit (the
+ * generation modulo the number of log units is `l`) and it names a record position that exists, or, for a large area, pool
  * units that exist (::large_read_pair). The newest valid entry is the
  * one at the highest position. Confirms and certificates count only when
  * they read all zeros: a few flipped bits in an erased word prove nothing.
@@ -1904,6 +1927,7 @@ static void log_read_unit(lftl_ctx_t*ctx, unsigned int l, lftl_log_unit_t*u, log
   const unsigned int n_regular = log_n_regular(ctx);
   const unsigned int n_data_units = area_n_data_units(ctx);
   const unsigned int records_per_unit = small_records_per_unit(ctx);
+  const unsigned int unit_mask = log_n_units(ctx) - 1;
   uint64_t buf[SIZE64(3*LFTL_WU_MAX_SIZE)];
   const uint8_t*const bytes = (const uint8_t*)buf;
   u->started = -1;
@@ -1931,7 +1955,7 @@ static void log_read_unit(lftl_ctx_t*ctx, unsigned int l, lftl_log_unit_t*u, log
       e.map = 0;
       confirmed = UNIT_ZERO == unit_state_of(bytes+flag_size+entry_size,flag_size);
     }
-    if((e.gen & 1) != l) continue;
+    if((e.gen & unit_mask) != l) continue;
     if((u->newest < 0) || log_gen_newer(e.gen,u->gen)) u->gen = e.gen;
     u->newest = q;
     *newest = e;
@@ -1956,30 +1980,31 @@ static void log_read_unit(lftl_ctx_t*ctx, unsigned int l, lftl_log_unit_t*u, log
 }
 
 /**
- * \brief Whether the other log unit may hold a carry attempt (`uncertain`
- * of the model): the live unit is certified, the other has a started
+ * \brief Whether the next log unit may hold a carry attempt (`uncertain`
+ * of the model): the live unit is certified, the next has a started
  * position and no valid entry.
  *
- * Without a certificate of the live unit nothing entered the other one
- * since its erase: what it reads is a dead life or a ghost, not consulted.
+ * Without a certificate of the live unit nothing entered the next one
+ * since its erase: what it reads is a dead life or a ghost, not consulted
+ * (the state may not even hold a reading of it, see ::log_switch).
  *
  * \param st State of the small or large area
  */
 static bool log_uncertain(const lftl_log_state_t*st){
-  const lftl_log_unit_t*const L = &st->unit[st->live];
-  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
-  return (O->started >= 0) && (O->newest < 0) && (0 != (L->flags & LOG_UNIT_CERTIFIED));
+  const lftl_log_unit_t*const L = LOG_LIVE(st);
+  const lftl_log_unit_t*const N = LOG_NEXT(st);
+  return (0 != (L->flags & LOG_UNIT_CERTIFIED)) && (N->started >= 0) && (N->newest < 0);
 }
 
 /**
  * \brief Whether the decision can be shown without writing (`top_solid` of
  * the model): it is proven, nothing is started above it in the live unit,
- * and the other unit is not uncertain.
+ * and the next unit is not uncertain.
  *
  * \param st State of the small or large area
  */
 static bool log_top_solid(const lftl_log_state_t*st){
-  const lftl_log_unit_t*const L = &st->unit[st->live];
+  const lftl_log_unit_t*const L = LOG_LIVE(st);
   return (0 != (L->flags & LOG_UNIT_CONFIRMED)) && (L->started == L->newest) && !log_uncertain(st);
 }
 
@@ -1993,8 +2018,8 @@ static bool log_top_solid(const lftl_log_state_t*st){
  */
 static void log_plan_repair(lftl_ctx_t*ctx){
   lftl_log_state_t*const st = &ctx->log;
-  const lftl_log_unit_t*const L = &st->unit[st->live];
-  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
+  const lftl_log_unit_t*const L = LOG_LIVE(st);
+  const lftl_log_unit_t*const N = LOG_NEXT(st);
   const int n_positions = log_n_positions(ctx);
   const int n_regular = log_n_regular(ctx);
   st->stuck = 0;
@@ -2004,7 +2029,7 @@ static void log_plan_repair(lftl_ctx_t*ctx){
   }
   if(log_uncertain(st)){
     st->pending = LFTL_REPAIR_CARRY;
-    st->stuck = (O->started + 1 >= n_positions);
+    st->stuck = (N->started + 1 >= n_positions);
     return;
   }
   const int first_reserved = (L->started + 1 > n_regular) ? (L->started + 1) : n_regular;
@@ -2020,10 +2045,10 @@ static void log_plan_repair(lftl_ctx_t*ctx){
   const bool certified = 0 != (L->flags & LOG_UNIT_CERTIFIED);
   if(!certified && (0 == (L->flags & LOG_UNIT_PROVEN))){
     st->stuck = 1; //step 1 needs a reserved pair and none is left
-  } else if(!certified || (O->started < 0)){
+  } else if(!certified || (N->started < 0)){
     st->stuck = (0 == L->certs_free);
   } else {
-    st->stuck = (O->started + 1 >= n_positions);
+    st->stuck = (N->started + 1 >= n_positions);
   }
 }
 
@@ -2033,25 +2058,25 @@ static void log_plan_repair(lftl_ctx_t*ctx){
  *
  * The minimum of the reserves a cut can burn from this state: the free
  * certificates of the live unit when its next switch needs one, the free
- * positions of the other unit when the live one is certified, and the free
+ * positions of the next unit when the live one is certified, and the free
  * positions of the live unit when it holds no proven entry.
  *
  * \param ctx Context of the small or large area
  */
 static uint16_t log_remaining_cuts(lftl_ctx_t*ctx){
   const lftl_log_state_t*const st = &ctx->log;
-  const lftl_log_unit_t*const L = &st->unit[st->live];
-  const lftl_log_unit_t*const O = &st->unit[1 - st->live];
+  const lftl_log_unit_t*const L = LOG_LIVE(st);
+  const lftl_log_unit_t*const N = LOG_NEXT(st);
   const int n_positions = log_n_positions(ctx);
   const int n_regular = log_n_regular(ctx);
   if(st->stuck) return 0;
   const bool certified = 0 != (L->flags & LOG_UNIT_CERTIFIED);
   uint32_t out = 0xFFFF;
-  if(!certified || (O->started < 0)){
+  if(!certified || (N->started < 0)){
     if(L->certs_free < out) out = L->certs_free;
   }
   if(certified){
-    const uint32_t free_positions = n_positions - 1 - O->started;
+    const uint32_t free_positions = n_positions - 1 - N->started;
     if(free_positions < out) out = free_positions;
   }
   if(0 == (L->flags & LOG_UNIT_PROVEN)){
@@ -2067,10 +2092,11 @@ static uint16_t log_remaining_cuts(lftl_ctx_t*ctx){
 /**
  * \brief Phase 1 of the scan of a small or a large area: read only.
  *
- * Reads both log units once, finds the live unit (the one of the higher
- * generation among those holding a valid entry) and the decision (its
- * newest valid entry), checks that the record the decision names is in
- * place, and derives the pending repair. Programs and erases nothing.
+ * Reads every log unit once, in one pass, finds the live unit (the one of
+ * the newest generation among those holding a valid entry) and the
+ * decision (its newest valid entry), keeps the readings of the live unit
+ * and of the next one only, checks that the record the decision names is
+ * in place, and derives the pending repair. Programs and erases nothing.
  *
  * On return `ctx->data` is the current record's data when the decision can
  * be shown as it is, ::LOG_PENDING_POINTER when a repair is pending. It is
@@ -2082,22 +2108,36 @@ static uint16_t log_remaining_cuts(lftl_ctx_t*ctx){
  */
 static void log_scan(lftl_ctx_t*ctx){
   lftl_log_state_t*const st = &ctx->log;
-  log_entry_t newest[2];
+  const unsigned int n_units = log_n_units(ctx);
+  //the live unit so far, its reading and its newest entry; the reading of
+  //the unit after it; the reading of unit 0, the unit after the last one
+  int live = -1;
+  lftl_log_unit_t best, next, first;
+  log_entry_t newest, best_newest;
   memset(st,0,sizeof(*st));
-  for(unsigned int l=0;l<2;l++) log_read_unit(ctx,l,&st->unit[l],&newest[l]);
-  const bool valid0 = st->unit[0].newest >= 0;
-  const bool valid1 = st->unit[1].newest >= 0;
-  if(!valid0 && !valid1) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
-  if(valid0 && valid1){
-    st->live = log_gen_newer(st->unit[1].gen,st->unit[0].gen) ? 1 : 0;
-  } else {
-    st->live = valid1 ? 1 : 0;
+  memset(&best,0,sizeof(best));
+  memset(&next,0,sizeof(next));
+  for(unsigned int l=0;l<n_units;l++){
+    lftl_log_unit_t u;
+    log_read_unit(ctx,l,&u,&newest);
+    if(0 == l) first = u;
+    if((live >= 0) && (l == (unsigned int)live + 1)) next = u;
+    if((u.newest >= 0) && ((live < 0) || log_gen_newer(u.gen,best.gen))){
+      live = l;
+      best = u;
+      best_newest = newest;
+    }
   }
-  const log_entry_t*const d = &newest[st->live];
+  if(live < 0) raise_error(ctx,LFTL_ERROR_NO_VALID_VERSION);
+  if((unsigned int)live + 1 == n_units) next = first;
+  st->live = live;
+  *LOG_LIVE(st) = best;
+  *LOG_NEXT(st) = next;
+  const log_entry_t*const d = &best_newest;
   if(lftl_is_large(ctx)){
     //the map was checked with the pair: what a large area needs is in the log
     st->d_unit = st->live;
-    st->d_q = st->unit[st->live].newest;
+    st->d_q = LOG_LIVE(st)->newest;
     st->version = d->version;
     st->rec_started = -2;
     st->head = large_map_entry(ctx,large_n_chunks(ctx));
@@ -2144,7 +2184,7 @@ static void log_stuck(lftl_ctx_t*ctx){
  * programmed over a word that was refused, and no word is retried.
  *
  * \param ctx Context of the small or large area
- * \param l Index of the log unit
+ * \param l Index of the log unit: the live one or the next one
  * \param lo First position of the range
  * \param hi Position after the last one of the range
  * \param gen Generation of the entry
@@ -2152,7 +2192,7 @@ static void log_stuck(lftl_ctx_t*ctx){
  * \returns false when the range has no position left
  */
 static bool log_fresh_pair(lftl_ctx_t*ctx, unsigned int l, int lo, int hi, uint16_t gen, const log_entry_t*entry){
-  lftl_log_unit_t*const u = &ctx->log.unit[l];
+  lftl_log_unit_t*const u = LOG_SLOT(&ctx->log,l);
   const uintptr_t flag_size = log_flag_phy_size(ctx);
   const uintptr_t entry_size = small_entry_phy_size(ctx);
   const uintptr_t pair_size = log_pair_phy_size(ctx);
@@ -2204,7 +2244,7 @@ static bool log_fresh_pair(lftl_ctx_t*ctx, unsigned int l, int lo, int hi, uint1
  */
 static bool log_fresh_cert(lftl_ctx_t*ctx){
   lftl_log_state_t*const st = &ctx->log;
-  lftl_log_unit_t*const L = &st->unit[st->live];
+  lftl_log_unit_t*const L = LOG_LIVE(st);
   const unsigned int n_certs = log_n_certs(ctx);
   for(unsigned int i=0;i<n_certs;i++){
     uint8_t*const cert = log_cert_addr(ctx,st->live,i);
@@ -2229,7 +2269,7 @@ static bool log_fresh_cert(lftl_ctx_t*ctx){
  */
 static void log_decision_entry(lftl_ctx_t*ctx, log_entry_t*d, large_map_src_t*copy){
   const lftl_log_state_t*const st = &ctx->log;
-  d->gen = st->unit[st->live].gen;
+  d->gen = LOG_LIVE(st)->gen;
   d->unit = st->d_unit;
   d->pos = st->d_pos;
   d->version = st->version;
@@ -2242,21 +2282,29 @@ static void log_decision_entry(lftl_ctx_t*ctx, log_entry_t*d, large_map_src_t*co
 }
 
 /**
- * \brief Open the next generation in the other log unit, with `entry` as
+ * \brief Open the next generation in the next log unit, with `entry` as
  * its first entry, the carry (`switch` of the model).
  *
  * 1. No certificate of the live unit reads programmed and it holds no
  *    proven entry: a reserved pair copying the decision first, so that a
- *    solid decision exists outside the other unit before it is erased.
- * 2. No certificate of the live unit reads programmed, or the other unit
- *    has no started position: erase the other unit, then a fresh
+ *    solid decision exists outside the next unit before it is erased. With
+ *    two log units that decision would be lost with the erase; with more,
+ *    the unit before the live one still holds an older one, which a later
+ *    boot that reads the entries of the live unit invalid elects again.
+ * 2. No certificate of the live unit reads programmed, or the next unit
+ *    has no started position: erase the next unit, then a fresh
  *    certificate, both seen returning in this session.
- * 3. The carry, above the started positions of the other unit.
+ * 3. The carry, above the started positions of the next unit.
  *
  * Content thus enters a unit only after an erase that returned in the same
  * session and a certificate that session saw return, or above a word that
  * entered that way: a weak entry of the next generation is never exposed to
  * a torn erase while this generation is live.
+ *
+ * The state then holds no reading of the unit after the new live one (with
+ * two log units, the reading of the unit that was live): its slot reads as
+ * an erased unit. Nothing consults it before the new live unit is
+ * certified, which only a switch does, after erasing that unit.
  *
  * Raises ::LFTL_ERROR_STUCK when a reserve is exhausted.
  *
@@ -2266,9 +2314,9 @@ static void log_decision_entry(lftl_ctx_t*ctx, log_entry_t*d, large_map_src_t*co
 static void log_switch(lftl_ctx_t*ctx, const log_entry_t*entry){
   lftl_log_state_t*const st = &ctx->log;
   const unsigned int live = st->live;
-  const unsigned int other = 1 - live;
-  lftl_log_unit_t*const L = &st->unit[live];
-  lftl_log_unit_t*const O = &st->unit[other];
+  const unsigned int next = (live + 1) & (log_n_units(ctx) - 1);
+  lftl_log_unit_t*const L = LOG_SLOT(st,live);
+  lftl_log_unit_t*const N = LOG_SLOT(st,next);
   const int n_positions = log_n_positions(ctx);
   const int n_regular = log_n_regular(ctx);
   const uint16_t gen = (uint16_t)(L->gen + 1);
@@ -2278,20 +2326,25 @@ static void log_switch(lftl_ctx_t*ctx, const log_entry_t*entry){
     log_decision_entry(ctx,&d,&copy);
     if(!log_fresh_pair(ctx,live,n_regular,n_positions,L->gen,&d)) log_stuck(ctx);
   }
-  if((0 == (L->flags & LOG_UNIT_CERTIFIED)) || (O->started < 0)){
-    //nothing this session can rely on entered the other unit. Checked
+  if((0 == (L->flags & LOG_UNIT_CERTIFIED)) || (N->started < 0)){
+    //nothing this session can rely on entered the next unit. Checked
     //before the erase: without a certificate the erase would be for nothing
     if(0 == L->certs_free) log_stuck(ctx);
-    nvm_erase(ctx,ctx->nvm_props,log_unit_base(ctx,other),1);
-    O->started = -1;
-    O->newest = -1;
-    O->gen = 0;
-    O->flags = 0;
-    O->certs_free = log_n_certs(ctx);
+    nvm_erase(ctx,ctx->nvm_props,log_unit_base(ctx,next),1);
+    N->started = -1;
+    N->newest = -1;
+    N->gen = 0;
+    N->flags = 0;
+    N->certs_free = log_n_certs(ctx);
     if(!log_fresh_cert(ctx)) log_stuck(ctx);
   }
-  if(!log_fresh_pair(ctx,other,0,n_positions,gen,entry)) log_stuck(ctx);
-  st->live = other;
+  if(!log_fresh_pair(ctx,next,0,n_positions,gen,entry)) log_stuck(ctx);
+  st->live = next;
+  L->started = -1;
+  L->newest = -1;
+  L->gen = 0;
+  L->flags = 0;
+  L->certs_free = log_n_certs(ctx);
 }
 
 /**
@@ -2304,16 +2357,16 @@ static void log_switch(lftl_ctx_t*ctx, const log_entry_t*entry){
  */
 static void log_append(lftl_ctx_t*ctx, const log_entry_t*entry){
   lftl_log_state_t*const st = &ctx->log;
-  lftl_log_unit_t*const L = &st->unit[st->live];
+  lftl_log_unit_t*const L = LOG_LIVE(st);
   if((0 == (L->flags & LOG_UNIT_CLOSED)) && log_fresh_pair(ctx,st->live,0,log_n_regular(ctx),L->gen,entry)) return;
   log_switch(ctx,entry);
 }
 
 /**
- * \brief Re-commit the decision above every started position of both log
- * units (`bury` of the model).
+ * \brief Re-commit the decision above every started position of the live
+ * log unit and the next one (`bury` of the model).
  *
- * By the first of these that applies: a carry into the other unit when it
+ * By the first of these that applies: a carry into the next unit when it
  * is uncertain (a copy appended in the live unit would leave a possible
  * entry of the next generation above it); a regular pair of the live unit
  * when it is open and has one; a reserved pair of the live unit; a switch.
@@ -2324,7 +2377,7 @@ static void log_append(lftl_ctx_t*ctx, const log_entry_t*entry){
  */
 static void log_bury(lftl_ctx_t*ctx){
   lftl_log_state_t*const st = &ctx->log;
-  lftl_log_unit_t*const L = &st->unit[st->live];
+  lftl_log_unit_t*const L = LOG_LIVE(st);
   const int n_positions = log_n_positions(ctx);
   const int n_regular = log_n_regular(ctx);
   log_entry_t d;
@@ -3081,8 +3134,8 @@ static void erase_small(lftl_ctx_t*ctx){
  *
  * Erases every erase unit, then writes the first record (version 1, its
  * data left erased) at the top of the highest data unit, and the pair that
- * names it at the first position of log unit 1, generation 1. Log unit 0
- * stays erased. Not anti-tearing: a cut in the erase leaves cells that a
+ * names it at the first position of log unit 1, generation 1. The other
+ * log units stay erased. Not anti-tearing: a cut in the erase leaves cells that a
  * later boot may read differently (T4 of the flash page), so an area whose
  * format was cut must be formatted again before use.
  *
@@ -3101,10 +3154,10 @@ static void format_small(lftl_ctx_t*ctx){
   meta.checksum = data_checksum_end(data_checksum_update_erased(data_checksum_start(meta.version),ctx->data_size));
   small_write_meta(ctx,record_addr,&meta);
   memset(st,0,sizeof(*st));
-  for(unsigned int l=0;l<2;l++){
-    st->unit[l].started = -1;
-    st->unit[l].newest = -1;
-    st->unit[l].certs_free = log_n_certs(ctx);
+  for(unsigned int slot=0;slot<2;slot++){
+    st->unit[slot].started = -1;
+    st->unit[slot].newest = -1;
+    st->unit[slot].certs_free = log_n_certs(ctx);
   }
   st->live = 1;
   st->d_unit = unit;
@@ -3528,10 +3581,10 @@ static void format_large(lftl_ctx_t*ctx){
   ctx->transaction_tracker = LFTL_INVALID_POINTER;
   nvm_erase(ctx,ctx->nvm_props,ctx->area,n_pages(ctx));
   memset(st,0,sizeof(*st));
-  for(unsigned int l=0;l<2;l++){
-    st->unit[l].started = -1;
-    st->unit[l].newest = -1;
-    st->unit[l].certs_free = log_n_certs(ctx);
+  for(unsigned int slot=0;slot<2;slot++){
+    st->unit[slot].started = -1;
+    st->unit[slot].newest = -1;
+    st->unit[slot].certs_free = log_n_certs(ctx);
   }
   st->live = 1;
   st->version = 1;
@@ -3615,7 +3668,9 @@ static void erase(lftl_ctx_t*ctx, void*const dst_nvm_addr, uintptr_t size){
  * - the area is not whole erase units within its NVM,
  * - a regular area holds less than 2 slots, or its data is not whole write
  *   units (::lftl_transaction_commit copies whole write units only),
- * - a small area has less than 2 data units on top of its 2 log units, or
+ * - a small or a large area has a number of log units that is not a power
+ *   of two from 2 to ::LFTL_LOG_UNITS_MAX,
+ * - a small area has less than 2 data units on top of its log units, or
  *   more than 256 (an entry names a data unit on one byte), less than 2
  *   records fit in a data unit (a constraint the layout macro
  *   ::LFTL_AREA_SMALL asserts too), or a log unit has no room for its
@@ -3639,14 +3694,16 @@ static void check_config(lftl_ctx_t*ctx){
   const uintptr_t base = (uintptr_t)nvm_props->base;
   if((area < base) || (area - base > nvm_props->size) || (ctx->area_size > nvm_props->size - (area - base))) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   if((0 != (area - base) % erase_size) || (0 != ctx->area_size % erase_size)) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+  const unsigned int n_log_units = log_n_units(ctx);
+  if((lftl_is_small(ctx) || lftl_is_large(ctx)) && !LFTL_LOG_UNITS_VALID(n_log_units)) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   if(lftl_is_small(ctx)){
-    if(n_pages(ctx) < LFTL_LOG_UNITS + 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(n_pages(ctx) < n_log_units + 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(area_n_data_units(ctx) > 256) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(erase_size / small_record_phy_size(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(log_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   } else if(lftl_is_large(ctx)){
     if(0 == ctx->data_size) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
-    if(n_pages(ctx) < LFTL_LOG_UNITS + large_n_chunks(ctx) + 1) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
+    if(n_pages(ctx) < n_log_units + large_n_chunks(ctx) + 1) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(large_n_pool(ctx) > LARGE_NO_UNIT) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
     if(log_n_regular(ctx) < 2) raise_error(ctx,LFTL_ERROR_BAD_CONFIG);
   } else {

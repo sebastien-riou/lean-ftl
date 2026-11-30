@@ -49,6 +49,7 @@ EXPECTED=(
   "large: ok"                   # 14 large areas: every call
   "error_handler(0x2)"          # 15 large: a map naming a unit past the pool, NO_VALID_VERSION
   "error_handler(0x4)"          # 16 large: LAST_NOT_IN_DATA
+  "large: ok"                   # 17 large areas on a ring of 4 log units: every call
 )
 
 TESTS=("$@")

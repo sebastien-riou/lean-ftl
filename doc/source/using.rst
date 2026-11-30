@@ -125,6 +125,39 @@ says which record is current: a small area is 4 pages at least. The log also bou
 an area reaches, whatever the number of its other pages: about 300 on the STM32U5 with the
 defaults (:ref:`design-small`).
 
+A longer log raises that bound. :c:macro:`LFTL_AREA_SMALL_RING` takes the number of log pages
+``M`` as a fourth argument, a power of two from 2 to :c:macro:`LFTL_LOG_UNITS_MAX` (128); the
+log pages form a ring and wear evenly, and the bound becomes ``M`` / 2 times larger, about 1200
+on the STM32U5 with 8. The context says the same number in its ``log_units`` member (0 is 2,
+what :c:macro:`LFTL_AREA_SMALL` reserves):
+
+.. code-block:: c
+  :linenos:
+  :caption: Example: A small area with a log of 8 pages
+  :name: Example: A small area with a log of 8 pages
+
+  typedef struct data_flash_struct {
+    LFTL_AREA_SMALL_RING(c,
+      uint64_t counter;
+      ,4000,8)
+  } __attribute__ ((aligned (LFTL_PAGE_SIZE))) data_flash_t;
+
+  lftl_ctx_t small_c = {
+    //...
+    .log_units = 8,
+  };
+
+Choosing ``M``:
+
+- the log is the limit when the data is short: each log page is erased once per ``M`` x ``P``
+  updates, ``P`` the regular pairs of a page, 152 on the STM32U5 with the defaults. Take the
+  smallest ``M`` for which ``M`` x ``P`` x endurance covers the updates the area must take;
+- the scan reads every log page once after a reset: a fraction of a millisecond per page on the
+  STM32U5, estimated;
+- ``M`` is part of the on-flash format, like ``log_certificates``: nothing on the flash records
+  it, and an area whose ``M`` changes must be formatted again. ``M`` = 2 is the format of small
+  areas up to v0.5.1.
+
 An area declared with :c:macro:`LFTL_AREA_SMALL` must be registered with
 :c:func:`lftl_register_area_small` instead of :c:func:`lftl_register_area`.
 Formatting, reading and writing work the same way as for a regular area, with three differences:
@@ -274,7 +307,10 @@ repairs the chunks it knows are wrong by ordinary writes, one page at a time:
 A write of the whole data and :c:func:`lftl_erase_all` need no check and leave the area sound.
 
 Use :c:func:`lftl_is_large` to tell, given a context, whether it refers to a large area.
-``log_certificates`` sets the certificates of its log as for a small area. How large areas work
+``log_certificates`` sets the certificates of its log as for a small area, and
+:c:macro:`LFTL_AREA_LARGE_RING` with ``log_units`` a log of more than 2 pages, which multiplies
+the commits the log endures by ``M`` / 2: with 2 log pages, 1.76 million commits for a map of
+64 KB on the STM32U5, 320 000 for 1 MB. How large areas work
 is described in :ref:`design-large`; their on-flash format is new in v0.5.0.
 
 Single LFTL area vs many

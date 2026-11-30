@@ -9,7 +9,7 @@ Main features:
 - Anti-tearing is exhaustively tested via a dedicated emulator
 - Avoid fragmentation
 - Support transactions
-- Support high number of updates (see [small areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-small)): no rollback and no loss of data after any sequence of power cuts, a design checked by an exhaustive model checker (`test/log-model`)
+- Support high number of updates (see [small areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-small)): no rollback and no loss of data after any sequence of power cuts, a design checked by an exhaustive model checker (`test/log-model`); the log can be a ring of up to 128 pages to raise the number of updates further
 - Data of many pages, with partial updates and transactions (see [large areas](https://lean-ftl.readthedocs.io/en/latest/design.html#design-large)): an update rewrites only the pages it touches, with the same guarantee as small areas and a checksum of the whole data
 - Easily portable to new MCUs / new flash chips
 - [Documentation](https://lean-ftl.rtfd.io), [threat model](THREAT-MODEL.md) and [issue tracker](ISSUES.md) available

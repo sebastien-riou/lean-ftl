@@ -111,16 +111,32 @@ The tests of small areas, beyond the sweeps:
 - test 33 builds by hand, with programs of erased units only, an update cut after each of the
   words it programs, and checks what the scan makes of each: nothing written by the scan, the
   repair that is pending or not, reads and writes refused while it is, the unproven read, the
-  version shown, and the boots after it;
+  version shown, and the boots after it; with 2 log units, then a ring of 4;
+- test 36 writes an area over every page of the test flash through three cycles of its data
+  units, cut at every program of an update in turn and during rollovers, with 2 log units, then
+  with a ring of 4 log units of 4 regular pairs, through at least three laps of the ring: each
+  switch enters the unit after the live one, and the log units are erased as often as each
+  other, give or take one;
 - test 39 scripts the readings of weak words: a weak confirm and a weak entry read one way then
   the other, a first entry of a log switch that a boot can see, the sequence of cuts the
   certificates exist for, and the stuck state reached after exactly as many cuts as the area has
-  certificates, with the remaining cuts counted down;
+  certificates, with the remaining cuts counted down. The same on rings of 4 and 8 log units,
+  the ring of 4 after two laps, so that every unit holds a generation, the oldest in the unit a
+  switch erases: no log unit but that one is ever erased;
 - test 40 is a random sequence of writes, cuts, boots and cut repairs, on two geometries: one
-  that switches its log every few writes, one with a single certificate that gets stuck. After
+  that switches its log every few writes, one with a single certificate that gets stuck, each
+  with 2 log units and on a ring, of 4 and 8 log units for the first, of 4 for the second. After
   every boot the data read is one of the last writes, never older than one already shown, never
   older than the last write that completed, and never a write that was cut once an older version
-  was shown.
+  was shown;
+- test 46 takes the 16-bit generation of the log across its wrap, with 2 log units and on a
+  ring of 4: an area built by hand with the generation 0xFFF1, then writes until it is past 8,
+  a third of them failing at one of their programs in turn, a reset and a read after each, and
+  a second reset that must read the same. Each switch enters the next unit and adds one to the
+  generation, modulo 2\ :sup:`16`.
+
+Tests 27 and 43 also check that registration refuses a number of log units that is not a power of
+two from 2 to 128, or that leaves too few data or pool units.
 
 The tests of large areas. A large area of 3 chunks, the last one in part, is one of the areas
 every sweep checks after every cut, at two boots, and writes after its recovery, whatever the
@@ -151,7 +167,8 @@ fails the run as an error:
   write, it raises before the new map is valid, and after a reset the previous version stands;
 - test 45 is test 40 for a large area: random writes, erases of all the data and transactions,
   cut at random programs, then boots with random weak readings and cut repairs, on a geometry that
-  switches its log every few operations and on one with a single certificate that gets stuck.
+  switches its log every few operations, with 2 log units and on a ring of 4, and on one with a
+  single certificate that gets stuck.
   After every boot the data read is one of the last results, never older than one already shown,
   never older than the last one that completed, never one that was cut once older data was
   shown; it always matches its checksum, and the scan programs nothing.

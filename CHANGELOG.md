@@ -35,5 +35,14 @@ Next
 
   In the repository, `test/ewlf-only` is now `test/small-large-only` and `test/ewlf-model` is `test/log-model`
   (`ewlf_model.py` is `log_model.py`); the documentation anchors `design-ewlf*` are `design-small*`.
+- The log of a small or a large area can be a ring of `M` log units, a power of two from 2 to 128: generation `g` lives
+  in unit `g mod M`, each switch enters the next unit, and the log endures `M` / 2 times the commits of two units.
+  Declare the area with `LFTL_AREA_SMALL_RING` or `LFTL_AREA_LARGE_RING` and set the new member `log_units` of
+  `lftl_ctx_t` to the same number; registration refuses one that is not a valid number of log units. `M` is part of
+  the on-flash format, like `log_certificates`. `LFTL_AREA_SMALL`, `LFTL_AREA_LARGE` and `log_units` left at 0 mean
+  2 log units, the format up to v0.5.1, unchanged: the library writes it operation for operation as before. The scan
+  reads every log unit once and keeps the readings of two. `log_units` follows `log_certificates`, so that an
+  initializer that ends there leaves it at 0; `lftl_ctx_t` grows by 4 bytes on Arm EABI (68 to 72), not on x86-64.
+  The design is model checked on rings of 3 and 4 units (`test/log-model`, `--warmup`, `V4_GENMOD`, `V4_CHECK`).
 
 

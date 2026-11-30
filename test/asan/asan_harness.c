@@ -38,7 +38,9 @@
  * Tests 14 to 16 cover large areas (LARGE.md), 8-byte write units, 356-byte
  * data in 2 chunks, a pool of 6 units and 2 log units: every call, ending in
  * "large: ok"; a pair whose map names a unit past the pool, which is not
- * valid (0x2); an unchecked read whose size wraps (0x4).
+ * valid (0x2); an unchecked read whose size wraps (0x4). Test 17 is test 14
+ * on a ring of 4 log units and a pool of 4, with 24 more writes, each read
+ * back after a reset, that go round the ring twice.
  */
 #include <stdio.h>
 #include <string.h>
@@ -84,6 +86,8 @@ static lftl_nvm_props_t props = { .base = flash, .size = sizeof(flash), .write_s
                                   .erase = er, .write = wr, .read = rd, .error_handler = eh,
                                   .next = LFTL_INVALID_POINTER };
 
+/* log units of the next area init_area registers, 0 for the default */
+static uint8_t next_log_units;
 /* type: 0 regular, 1 small, 2 large */
 static void init_area(uint32_t write_size, uint8_t *area, unsigned pages, uintptr_t data_size, int type) {
   props.write_size = write_size;
@@ -92,7 +96,8 @@ static void init_area(uint32_t write_size, uint8_t *area, unsigned pages, uintpt
                       .data = LFTL_INVALID_POINTER, .data_size = data_size,
                       .transaction_tracker = LFTL_INVALID_POINTER,
                       .next = LFTL_INVALID_POINTER,
-                      .log_certificates = 2 }; /* what a log unit of 256 bytes has room for */
+                      .log_certificates = 2, /* what a log unit of 256 bytes has room for */
+                      .log_units = next_log_units };
   lftl_init_lib();
   if (2 == type) lftl_register_area_large(&ctx); else if (type) lftl_register_area_small(&ctx); else lftl_register_area(&ctx);
 }
@@ -318,15 +323,18 @@ int main(int argc, char **argv) {
     lftl_read(&ctx, buf, flash + 4 * PG, 16);
     break;
   }
-  case 14: { /* large areas: every call */
+  case 14: /* large areas: every call */
+  case 17: { /* the same on a ring of 4 log units, a pool of 4 */
     if (setjmp(jb)) return 0;
     const unsigned size = 2 * PG - 100;
+    next_log_units = (17 == t) ? 4 : 0;
     init_area(8, flash, 8, size, 2);
+    next_log_units = 0;
     static uint8_t want[2 * PG], got[2 * PG], d[2 * PG];
     uint8_t tracker[LFTL_TRANSACTION_TRACKER_SIZE_LARGE(2 * PG - 100, 8, PG)];
     for (unsigned i = 0; i < sizeof(d); i++) d[i] = (uint8_t)(i * 7 + 3);
     int ok = 1;
-    printf("T14: large area, format, writes, transactions, checks, repair, reset\n");
+    printf("T%d: large area, %u log units, format, writes, transactions, checks, repair, reset\n", t, ctx.log_units ? ctx.log_units : 2);
     lftl_format(&ctx);
     memset(want, 0xFF, size);
     lftl_write(&ctx, flash, d, size); memcpy(want, d, size);
@@ -348,6 +356,17 @@ int main(int argc, char **argv) {
     lftl_read_unproven(&ctx, got, flash, size); ok &= !memcmp(got, want, size);
     lftl_erase_all(&ctx); memset(want, 0xFF, size);
     lftl_read(&ctx, got, flash, size); ok &= !memcmp(got, want, size);
+    /* 3 regular pairs per log unit: 24 writes go round the log units twice at least */
+    const unsigned live0 = ctx.log.live;
+    unsigned switches = 0, live = live0;
+    for (unsigned i = 0; i < 24; i++) {
+      lftl_write_any(&ctx, flash + (i * 37) % (size - 9), d + i, 9); memcpy(want + (i * 37) % (size - 9), d + i, 9);
+      if (ctx.log.live != live) { switches++; live = ctx.log.live; }
+      ctx.data = LFTL_INVALID_POINTER; /* reset */
+      lftl_complete_scan(&ctx);
+      lftl_read(&ctx, got, flash, size); ok &= !memcmp(got, want, size);
+    }
+    ok &= switches >= 2u * (ctx.log_units ? ctx.log_units : 2);
     printf("  large: %s\n", ok ? "ok" : "MISMATCH");
     break;
   }

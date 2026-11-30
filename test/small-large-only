@@ -21,11 +21,11 @@ cd "$ROOT"
 ./buildit "$TOOLCHAIN" "$PRESET" > /dev/null
 OUTDIR="$ROOT/build/$(basename "$TOOLCHAIN")"
 
-TESTS="9 12 18 22 23 26 27 28 29 30 33 35 36 38 39 40 41 42 43 44 45"
+TESTS="9 12 18 22 23 26 27 28 29 30 33 35 36 38 39 40 41 42 43 44 45 46"
 FAILED=0
 "$ROOT/test/run-suite" "$OUTDIR" --tests "$TESTS" --modes "default no-pinning no-weak-words" || FAILED=1
 "$ROOT/test/run-suite" "$OUTDIR" --tests 37 --logs "$OUTDIR/test-logs-37" || FAILED=1
-"$ROOT/test/asan/build-and-run" 7 8 9 10 11 12 13 14 15 16 || FAILED=1
+"$ROOT/test/asan/build-and-run" 7 8 9 10 11 12 13 14 15 16 17 || FAILED=1
 
 if [ $FAILED -ne 0 ]; then
   echo "small and large-area tests FAILED"

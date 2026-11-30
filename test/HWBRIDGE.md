@@ -183,6 +183,6 @@ plan", and measurements in [FLASH.md](../FLASH.md), section 4:
 | 2026-11-14 | `boards/erase-time.c` | NUCLEO-U5A5ZJ-Q: an erase takes 881 us plus 0 to 4 steps of 226 us, set by the content, not by how much of the page is programmed |
 | 2026-11-15 | Format of small areas of v0.4.0, branch `ewlf-no-rollback`, commit 006f085 and the sources before it | tests 1 to 40 pass on the NUCLEO-U5A5ZJ-Q and on the NUCLEO-L552ZE-Q |
 | 2026-11-22 | large areas and the table form of the CRC-64, branch `chunked-area`, commit cd3d0fa | tests 1 to 45 pass on the NUCLEO-U5A5ZJ-Q, in 6 min 47 s, and on the NUCLEO-L552ZE-Q, in about 1 min |
-| 2026-11-30 | the ring of log units, commit eefe935 | tests 1 to 46 pass on the NUCLEO-U5A5ZJ-Q in 50 s, the NuMaker-M5531 in 90 s, and the Pico 2 in about 4 min on either core; the NUCLEO-L552ZE-Q was in use and not run |
+| 2026-11-30 | the ring of log units, commit eefe935 | tests 1 to 46 pass on the NUCLEO-U5A5ZJ-Q in 50 s, the NUCLEO-L552ZE-Q in 81 s, the NuMaker-M5531 in 90 s, and the Pico 2 in about 4 min on either core |
 
 Tests 35, 39, 40 and 45 need the tearing simulator and are empty on a board.
